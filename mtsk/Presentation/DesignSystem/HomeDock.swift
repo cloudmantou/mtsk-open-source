@@ -256,26 +256,36 @@ struct HomeDockView: View {
 // MARK: - 玻璃背景（对齐 AppGlass 参数）
 
 /// Dock 底板：走全局统一的 `appGlass`（iOS 26 原生 glassEffect，低版本材质兜底），
-/// 再叠一层半透明白和 0.8pt 渐变描边。不在这里手写 Material，避免与原生玻璃混用出问题。
+/// 再叠多层高光/描边/投影，让"果冻玻璃"在深色背景上也明显可见（纯 regular 玻璃在黑底上几乎看不见）。
 private struct HomeDockGlassBackground: View {
     var body: some View {
         Capsule(style: .continuous)
+            // 传淡色调：原生玻璃在 iOS 26 得到有色质感，低版本模拟玻璃也有底色，开关关闭时走 fallback。
             .appGlass(in: Capsule(style: .continuous),
+                      tint: Color.white.opacity(0.14),
                       fallback: HomeDockTokens.solidFallback)
             .overlay {
+                // 顶部高光带：模拟玻璃上缘的光线折射，是"果冻感"的主要来源。
                 Capsule(style: .continuous)
-                    .fill(Color.white.opacity(0.28))
-                    .allowsHitTesting(false)
-            }
-            .overlay {
-                Capsule(style: .continuous)
-                    .strokeBorder(
-                        LinearGradient(colors: [Color.white.opacity(0.65), Color.white.opacity(0.08)],
-                                       startPoint: .topLeading, endPoint: .bottomTrailing),
-                        lineWidth: 0.8
+                    .fill(
+                        LinearGradient(
+                            colors: [Color.white.opacity(0.42), Color.white.opacity(0.05), Color.clear],
+                            startPoint: .top, endPoint: .center
+                        )
                     )
                     .allowsHitTesting(false)
             }
+            .overlay {
+                // 清晰的高光描边：深色模式也能勾出玻璃轮廓。
+                Capsule(style: .continuous)
+                    .strokeBorder(
+                        LinearGradient(colors: [Color.white.opacity(0.75), Color.white.opacity(0.12)],
+                                       startPoint: .topLeading, endPoint: .bottomTrailing),
+                        lineWidth: 1.1
+                    )
+                    .allowsHitTesting(false)
+            }
+            .shadow(color: Color.black.opacity(0.18), radius: 12, y: 5)
     }
 }
 
