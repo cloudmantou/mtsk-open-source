@@ -18,13 +18,19 @@ jobs:
   # 单 job 串行：出包优先，冒烟测试放在后面。
   # 早先拆成两个并行 job 时，机群容量紧张会导致两个 job 排队后被直接取消（无日志、无产物）。
   build:
-    # macos-26 = Xcode 26，项目用了 iOS 26 的 glassEffect，低版本 Xcode 编不过。
-    runs-on: macos-26
+    # xcode-27 = Xcode 27.2，与 build-ipa.yml 用同一个 runner 标签。
+    # macos-26 的托管机群今天极度拥堵（排队 15 分钟即被平台取消、无日志无产物），
+    # xcode-27 是另一个标签/容量池，出包稳定性高得多。
+    runs-on: xcode-27
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
     steps:
       - uses: actions/checkout@v4
 
       - name: Select Xcode
-        run: sudo xcode-select -s /Applications/Xcode.app/Contents/Developer
+        run: |
+          sudo xcode-select -s /Applications/Xcode_27.2.app/Contents/Developer 2>/dev/null \
+            || sudo xcode-select -s /Applications/Xcode.app/Contents/Developer
 
       - name: Xcode version
         run: xcodebuild -version
@@ -94,16 +100,20 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
-  # 备用出包机：macos-26 机群经常排不到机器，排队十几分钟后被平台直接取消（无日志无产物）。
-  # macos-15 用 Xcode 16 编译，靠源码里的 `#if compiler(>=6.2)` 隔离 iOS 26 专属 API，
-  # 走材质兜底（没有系统原生玻璃），但功能完整，可用于应急安装与排查。
+  # 备用出包机：与主 job 同为 xcode-27，但独立成 job，主 job 被取消时还能再试一次。
+  # 源码里的 `#if compiler(>=6.2)` 隔离 iOS 26 专属 API，使旧 Xcode 也能编译，
+  # 走材质兜底（没有系统原生玻璃），功能完整，可用于应急安装与排查。
   build-fallback:
-    runs-on: macos-15
+    runs-on: xcode-27
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
     steps:
       - uses: actions/checkout@v4
 
       - name: Select Xcode
-        run: sudo xcode-select -s /Applications/Xcode.app/Contents/Developer
+        run: |
+          sudo xcode-select -s /Applications/Xcode_27.2.app/Contents/Developer 2>/dev/null \
+            || sudo xcode-select -s /Applications/Xcode.app/Contents/Developer
 
       - name: Xcode version
         run: xcodebuild -version
