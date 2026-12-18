@@ -45,6 +45,13 @@ enum DrawerMenuItem: Identifiable, Hashable {
 struct DrawerSidebar: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    @AppStorage(LiquidGlassSettings.modeKey) private var glassModeRaw = LiquidGlassSettings.defaultMode.rawValue
+
+    /// 液态玻璃是否生效——注入环境，让菜单行底色随开关变通透。
+    private var glassEnabled: Bool {
+        LiquidGlassSettings.isEnabled(mode: LiquidGlassSettings.mode(fromRaw: glassModeRaw))
+    }
+
     @AppStorage(AppAnnouncements.lastReadIDKey) var lastReadAnnouncementID = ""
     let isCoverMode: Bool
     let selectedShelf: BookshelfShelfSelection
@@ -74,12 +81,16 @@ struct DrawerSidebar: View {
     }
 
     var body: some View {
-        switch DrawerSidebarAppearanceKind.active {
-        case .classic: classicBody
-        case .ink: inkBody
-        case .dengxia: dengxiaBody
-        case .yelan: yelanBody
+        Group {
+            switch DrawerSidebarAppearanceKind.active {
+            case .classic: classicBody
+            case .ink: inkBody
+            case .dengxia: dengxiaBody
+            case .yelan: yelanBody
+            }
         }
+        // 让菜单行底色读到玻璃开关：开启时行底半透明，玻璃才透得上来。
+        .environment(\.glassEnabled, glassEnabled)
     }
 
     var infoMenuItems: [DrawerMenuItem] { [.settings, .about] }
@@ -349,10 +360,13 @@ struct DrawerSidebar: View {
 
 /// 抽屉行按下：行底提亮一档（UIKit 深色列表选中态）。
 private struct DrawerRowButtonStyle: ButtonStyle {
+    @Environment(\.glassEnabled) private var glassEnabled
+
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .background(configuration.isPressed ? Color.white.opacity(0.08) : Color.clear)
-            .background(XiangseStyle.drawerRow)
+            // 玻璃开启时行底半透明，让背后玻璃透上来；关闭时恢复原来的不透明色。
+            .background(XiangseStyle.drawerRow.opacity(glassEnabled ? GlassSpec.drawerRowOpacity : 1))
     }
 }
 
