@@ -86,6 +86,22 @@ struct HomeDockView: View {
 
     private var idleInterval: TimeInterval { 5 }
 
+    /// 可切换的页面顺序（滑动选中用），统计关闭时不含统计。
+    private var switchableModes: [HomeMode] {
+        showsStats ? [.bookshelf, .discover, .stats] : [.bookshelf, .discover]
+    }
+
+    /// 在 Dock 上横向滑动切换页面：左滑下一个、右滑上一个，跨过阈值即生效。
+    private func switchMode(by delta: Int) {
+        guard let current = switchableModes.firstIndex(of: mode) else { return }
+        let target = min(max(current + delta, 0), switchableModes.count - 1)
+        if target != current {
+            mode = switchableModes[target]
+            AppHaptics.light()
+        }
+        resetIdle()
+    }
+
     var body: some View {
         HStack(spacing: 2) {
             if !shrunk {
@@ -105,14 +121,26 @@ struct HomeDockView: View {
         .clipShape(Capsule(style: .continuous))
         .shadow(color: .black.opacity(0.12), radius: 8, y: 3)
         // 收缩态只留加号：44 圆钮 + 左右各 10 padding = 64，给 66 避免挤压。
-        .frame(maxWidth: shrunk ? 66 : .infinity, alignment: shrunk ? .trailing : .center)
+        // 老大要求：展开/收缩都靠右，不留中间的半截胶囊。
+        .frame(maxWidth: shrunk ? 66 : .infinity, alignment: .trailing)
         .animation(AppMotion.navigation(reduceMotion: reduceMotion), value: shrunk)
         .onAppear { resetIdle() }
         .onDisappear { idleWork?.cancel() }
         // 屏幕任意位置触摸/滚动时父层递增信号，这里展开并重新计时。
         .onChangeCompat(of: expandSignal) { _ in resetIdle() }
         .simultaneousGesture(
-            DragGesture(minimumDistance: 0).onEnded { _ in resetIdle() }
+            DragGesture(minimumDistance: 12)
+                .onEnded { value in
+                    resetIdle()
+                    // 收缩态只有加号，不参与页面切换。
+                    guard !shrunk else { return }
+                    let dx = value.translation.width
+                    if dx < -36 {
+                        switchMode(by: 1)   // 左滑 → 下一个
+                    } else if dx > 36 {
+                        switchMode(by: -1)  // 右滑 → 上一个
+                    }
+                }
         )
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("home.dock")
@@ -162,19 +190,27 @@ struct HomeDockView: View {
             .frame(maxWidth: .infinity, minHeight: 54)
             .background {
                 if selected {
+                    // 选中态果冻胶囊：原生玻璃 + 半透明强调色 + 高光描边，
+                    // 弹簧过渡是"果冻"手感的关键（缩放回弹），跟随减弱动态效果设置。
                     Capsule(style: .continuous)
                         .fill(HomeDockTokens.accentSoft)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 2)
+                        .appGlass(in: Capsule(style: .continuous), fallback: HomeDockTokens.solidFallback)
                         .overlay(
                             Capsule(style: .continuous)
-                                .strokeBorder(Color.white.opacity(0.55), lineWidth: 0.7)
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 2)
+                                .strokeBorder(Color.white.opacity(0.7), lineWidth: 0.9)
                         )
-                        .transition(.scale.combined(with: .opacity))
+                        .shadow(color: HomeDockTokens.accent.opacity(0.22), radius: 6, y: 2)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 1)
+                        .transition(.asymmetric(
+                            insertion: .scale(scale: 0.7).combined(with: .opacity),
+                            removal: .scale(scale: 0.85).combined(with: .opacity)
+                        ))
+                        .animation(.spring(response: 0.34, dampingFraction: 0.5), value: selected)
                 }
             }
+            .scaleEffect(selected ? 1.04 : 1.0)
+            .animation(.spring(response: 0.34, dampingFraction: 0.5), value: selected)
             .contentShape(Rectangle())
         }
         .buttonStyle(HomeDockPressStyle(reduceMotion: reduceMotion))
@@ -267,10 +303,16 @@ private struct HomeDockPressStyle: ButtonStyle {
 
 // MARK: - 沉浸式顶栏（标题 + 菜单）
 
-/// 新界面下替代原顶栏：左侧大标题 + 副标题，右侧独立玻璃菜单钮；不铺整条毛玻璃，不遮挡内容。
+/// 新界面统一沉浸式顶栏：左侧大标题 + 可选副标题，右侧独立玻璃按钮。
+/// 三页（书架/发现/统计）共用，保证每一页都是同一套沉浸外观。
 struct HomeDockHeader: View {
     let title: String
-    let onOpenMenu: () -> Void
+    var subtitle: String? = String(localized: "晚上好，接着读吧")
+    /// 右侧按钮；传 nil 则不显示（统计页用）。
+    var actionIcon: String? = "line.3.horizontal"
+    var actionLabel: String = String(localized: "打开菜单")
+    var actionIdentifier: String = "root.drawer.button"
+    let onAction: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -279,28 +321,32 @@ struct HomeDockHeader: View {
                 Text(title)
                     .font(.system(size: 30, weight: .bold))
                     .foregroundStyle(HomeDockTokens.iconActive)
-                Text("晚上好，接着读吧")
-                    .font(.system(size: 12))
-                    .foregroundStyle(.secondary)
+                if let subtitle, !subtitle.isEmpty {
+                    Text(subtitle)
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                }
             }
             Spacer()
-            Button(action: onOpenMenu) {
-                Image(systemName: "line.3.horizontal")
-                    .font(.system(size: 18, weight: .regular))
-                    .foregroundStyle(HomeDockTokens.iconActive)
-                    .frame(width: 42, height: 42)
-                    // 走全局统一的玻璃入口：iOS 26 用原生 glassEffect，低版本用材质兜底，
-                    // 不在这里手写 Material，避免与原生玻璃混用出问题。
-                    .appGlass(in: Circle(), fallback: HomeDockTokens.solidFallback)
-                    .overlay {
-                        Circle().strokeBorder(Color.white.opacity(0.62), lineWidth: 0.8)
-                    }
-                    .contentShape(Circle())
+            if let actionIcon {
+                Button(action: onAction) {
+                    Image(systemName: actionIcon)
+                        .font(.system(size: 18, weight: .regular))
+                        .foregroundStyle(HomeDockTokens.iconActive)
+                        .frame(width: 42, height: 42)
+                        // 走全局统一的玻璃入口：iOS 26 用原生 glassEffect，低版本用材质兜底，
+                        // 不在这里手写 Material，避免与原生玻璃混用出问题。
+                        .appGlass(in: Circle(), fallback: HomeDockTokens.solidFallback)
+                        .overlay {
+                            Circle().strokeBorder(Color.white.opacity(0.62), lineWidth: 0.8)
+                        }
+                        .contentShape(Circle())
+                }
+                .buttonStyle(HomeDockPressStyle(reduceMotion: reduceMotion))
+                .shadow(color: .black.opacity(0.10), radius: 7, y: 3)
+                .accessibilityLabel(actionLabel)
+                .accessibilityIdentifier(actionIdentifier)
             }
-            .buttonStyle(HomeDockPressStyle(reduceMotion: reduceMotion))
-            .shadow(color: .black.opacity(0.10), radius: 7, y: 3)
-            .accessibilityLabel(String(localized: "打开菜单"))
-            .accessibilityIdentifier("root.drawer.button")
         }
         .padding(.horizontal, 24)
         .padding(.top, 8)

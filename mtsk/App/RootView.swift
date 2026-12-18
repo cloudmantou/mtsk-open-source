@@ -1059,10 +1059,12 @@ struct RootView: View {
         let pageHeight = screenSize.height + bottomSafeAreaInset
         return ZStack(alignment: .topLeading) {
             VStack(spacing: 0) {
-                if homeDockEnabled && homeMode == .bookshelf && !isBookshelfEditing {
-                    HomeDockHeader(title: String(localized: "书架")) {
-                        toggleDrawer(menuWidth: menuWidth)
-                    }
+                if homeDockEnabled && !isBookshelfEditing {
+                    // 新界面：顶栏是浮层（见 dockTopBar），这里留出等同高度的空间，
+                    // 让内容从顶栏下方开始、不被遮挡；顶栏背景仍延伸到状态栏保持沉浸。
+                    // 不再给发现/统计页叠加老的 homeHeader，消除重复的分段控件与搜索键。
+                    Spacer(minLength: 0)
+                        .frame(height: 84)
                 } else {
                     homeHeader(menuWidth: menuWidth, screenWidth: screenSize.width)
                     if HomeHeaderAppearanceKind.active.showsHeaderDivider {
@@ -1169,7 +1171,8 @@ struct RootView: View {
             // 全新书架界面：底部 Dock 固定在屏幕底部，不跟随抽屉内容位移。
             // 抽屉展开、多选编辑态下隐藏，避免与原生选择工具栏重叠。
             if homeDockEnabled, !isBookshelfEditing, drawerOffset < 0.5 {
-                VStack {
+                // 靠右对齐：收缩后只留的加号胶囊停在右边，不在中间悬着。
+                VStack(alignment: .trailing) {
                     Spacer()
                     HomeDockView(
                         mode: $homeMode,
@@ -1214,6 +1217,13 @@ struct RootView: View {
             .offset(x: drawerOffset - menuWidth)
             .accessibilityHidden(homeMode != .bookshelf || drawerOffset < 0.5)
             .allowsHitTesting(homeMode == .bookshelf || drawerOffset > 0)
+
+            // 新界面统一沉浸式顶栏：浮在内容之上，抽屉展开时随之右移，避免压在抽屉上。
+            if homeDockEnabled, !isBookshelfEditing {
+                dockTopBar(menuWidth: menuWidth)
+                    .offset(x: homeMode == .bookshelf ? drawerOffset : 0)
+                    .allowsHitTesting(drawerOffset < 0.5)
+            }
         }
         .frame(width: screenSize.width, height: pageHeight, alignment: .topLeading)
         .contentShape(Rectangle())
@@ -1242,6 +1252,46 @@ struct RootView: View {
                 settleDrawer(menuWidth: menuWidth, translation: deltaX, predicted: deltaX)
             }
         }
+    }
+
+    /// 新界面统一沉浸式顶栏：三页同一套外观，浮在内容上方。
+    /// 顶部渐变让内容滚到下面时标题仍可读，但不铺满整条毛玻璃，保持沉浸感。
+    @ViewBuilder
+    private func dockTopBar(menuWidth: CGFloat) -> some View {
+        VStack(spacing: 0) {
+            switch homeMode {
+            case .bookshelf:
+                HomeDockHeader(title: String(localized: "书架")) {
+                    toggleDrawer(menuWidth: menuWidth)
+                }
+            case .discover:
+                HomeDockHeader(
+                    title: String(localized: "发现"),
+                    subtitle: nil,
+                    actionIcon: "magnifyingglass",
+                    actionLabel: String(localized: "搜索"),
+                    actionIdentifier: "home.dock.header.search"
+                ) {
+                    presentSearch()
+                }
+            case .stats:
+                HomeDockHeader(
+                    title: String(localized: "home.mode.stats", defaultValue: "统计"),
+                    subtitle: nil,
+                    actionIcon: nil
+                ) {}
+            }
+        }
+        .background(
+            LinearGradient(
+                colors: [HomeHeaderAppearanceKind.active.hasTransparentPageBackground
+                            ? Color.black.opacity(0.28) : InkPaper.pageCanvas.opacity(0.92),
+                         .clear],
+                startPoint: .top, endPoint: .bottom
+            )
+            .allowsHitTesting(false)
+        )
+        .frame(maxWidth: .infinity, alignment: .top)
     }
 
     @ViewBuilder

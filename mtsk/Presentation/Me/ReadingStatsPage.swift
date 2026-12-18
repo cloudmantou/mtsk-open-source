@@ -88,10 +88,8 @@ struct ReadingStatsPage: View {
     @ViewBuilder
     private var headerControls: some View {
         if embedsInHome {
+            // 嵌入新界面时，标题由统一的沉浸式顶栏提供，这里只留周期切换，避免重复标题/按键。
             HStack(alignment: .center, spacing: 12) {
-                Text("阅读统计")
-                    .appFont(size: 22, weight: .bold)
-                    .foregroundStyle(InkPaper.ink)
                 Spacer(minLength: 8)
                 InkSegmentedControl(
                     options: ReadingStatsViewModel.Period.allCases.map { ($0, $0.title) },
