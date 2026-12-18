@@ -68,10 +68,8 @@ enum GlassSpec {
     /// 从 0.32 降到 0.16：玻璃不再糊成一片色块。
     static let tintOpacity: Double = 0.16
     /// 抽屉面积大，主色淡染要更淡，否则整块发闷、看不出透。
-    static let drawerTintOpacity: Double = 0.12
-    /// 抽屉菜单行：玻璃开启时行底色的不透明度。
-    /// 从"完全不透明"降到 0.34，底下的玻璃才透得上来；关闭时恢复 1.0。
-    static let drawerRowOpacity: Double = 0.34
+    /// 0.26：比原先 0.12 略深，让原生玻璃有足够质感衬住白字，又不盖住边缘色散。
+    static let drawerTintOpacity: Double = 0.26
 
     // MARK: 高光描边
     /// 玻璃边缘受光渐变的亮端 / 暗端。
@@ -84,10 +82,6 @@ enum GlassSpec {
     static let shadowOpacity: Double = 0.10
     static let shadowRadius: CGFloat = 10
     static let shadowY: CGFloat = 4
-
-    // MARK: 抽屉右缘高光条（勾出玻璃与内容的分界）
-    static let edgeHighlight: Double = 0.26
-    static let edgeWidth: CGFloat = 1.5
 }
 
 /// 给视图加玻璃背景的统一 modifier。所有页面只调 `appGlass`，
@@ -217,9 +211,12 @@ private struct DrawerGlassBackgroundModifier: ViewModifier {
         if enabled {
             #if compiler(>=6.2)
             if #available(iOS 26.0, *) {
+                // 系统原生液态玻璃：只保留 .glassEffect，色散/折射完全交给系统渲染，
+                // 与「列表/精选」分段控件同一套引擎。不再叠加手绘右缘高光条——
+                // 那条白色高光会盖住玻璃边缘的色散，正是之前看起来"灰、平"的原因。
                 content
                     .background {
-                        ZStack(alignment: .trailing) {
+                        Group {
                             if let tint {
                                 Rectangle()
                                     .fill(.clear)
@@ -229,11 +226,6 @@ private struct DrawerGlassBackgroundModifier: ViewModifier {
                                     .fill(.clear)
                                     .glassEffect(.regular, in: Rectangle())
                             }
-                            // 右缘高光：玻璃面板的受光边，勾出与内容的分界。
-                            Rectangle()
-                                .fill(LinearGradient(colors: [.clear, Color.white.opacity(GlassSpec.edgeHighlight)],
-                                                     startPoint: .leading, endPoint: .trailing))
-                                .frame(width: GlassSpec.edgeWidth)
                         }
                         .ignoresSafeArea()
                     }
@@ -248,18 +240,15 @@ private struct DrawerGlassBackgroundModifier: ViewModifier {
         }
     }
 
-    /// iOS 18/19：超薄材质 + 主题色淡染 + 右缘高光模拟玻璃。
+    /// iOS 18/19：超薄材质 + 主题色淡染模拟玻璃（该版本系统无色散能力）。
+    /// 同样不叠加手绘高光条，保持与 iOS 26 原生分支一致的干净质感。
     @ViewBuilder
     private func simulatedDrawer(_ content: Content) -> some View {
         content
             .background {
-                ZStack(alignment: .trailing) {
+                ZStack {
                     Rectangle().fill(.ultraThinMaterial)
                     if let tint { Rectangle().fill(tint.opacity(GlassSpec.drawerTintOpacity)) }
-                    Rectangle()
-                        .fill(LinearGradient(colors: [.clear, Color.white.opacity(GlassSpec.edgeHighlight)],
-                                             startPoint: .leading, endPoint: .trailing))
-                        .frame(width: GlassSpec.edgeWidth)
                 }
                 .ignoresSafeArea()
             }
