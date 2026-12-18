@@ -76,12 +76,19 @@ SDK_VERSION="$(xcrun --sdk iphoneos --show-sdk-version 2>/dev/null || echo '未�
 echo "· Xcode: $XCODE_VERSION"
 echo "· iOS SDK: $SDK_VERSION"
 
-# 本项目用了 iOS 26 API（glassEffect / scrollEdgeEffectHidden /
-# interactiveContentPopGestureRecognizer），SDK 低于 26 一定编译失败。
+# iOS 26 专属 API（glassEffect / scrollEdgeEffectHidden /
+# interactiveContentPopGestureRecognizer）在源码里用 `#if compiler(>=6.2)` 隔离过：
+# 编译器够新但 SDK 低于 26 时走材质兜底（没有系统原生玻璃），功能完整，可用于应急出包。
+# 编译器也不够新（Swift < 5.9）时这些 API 仍会编译失败，所以下限是 Xcode 16。
 SDK_MAJOR="${SDK_VERSION%%.*}"
+if [[ "$SDK_MAJOR" =~ ^[0-9]+$ ]] && [[ "$SDK_MAJOR" -lt 18 ]]; then
+  fail "iOS SDK ${SDK_VERSION} 太旧。最低需要 Xcode 16（iOS 18 SDK）才能编译本工程
+     （工程格式 objectVersion=77 也是 Xcode 16+ 的要求）。
+     当前 Xcode: ${XCODE_VERSION}"
+fi
 if [[ "$SDK_MAJOR" =~ ^[0-9]+$ ]] && [[ "$SDK_MAJOR" -lt 26 ]]; then
-  fail "iOS SDK ${SDK_VERSION} 太旧。本项目用了 iOS 26 专属 API，
-     需要 Xcode 26 或更高（iOS 26 SDK）。当前 Xcode: ${XCODE_VERSION}"
+  echo "· ⚠ iOS SDK ${SDK_VERSION} < 26：将以材质兜底构建（无系统原生液态玻璃）。"
+  echo "  需要原生玻璃请升级到 Xcode 26+（iOS 26 SDK）。"
 fi
 
 echo "· 项目: $PROJECT / scheme: $SCHEME"
