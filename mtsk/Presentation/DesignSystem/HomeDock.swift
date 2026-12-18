@@ -23,7 +23,10 @@ enum HomeDockMode: Int, CaseIterable {
 
 /// 全新界面的统一设置与系统能力判定，仿 `LiquidGlassSettings`。
 enum HomeDockSettings {
-    static let modeKey = "ui.homeDock.mode"
+    // v2：旧 key(ui.homeDock.mode) 在老版本默认 automatic，覆盖安装的真机上会残留
+    // 开启值，导致打磨中的新界面被意外激活并白屏。换新 key 让旧残留彻底失效，
+    // 覆盖安装也必然按默认(.off)走；用户仍可在设置里手动开启（写入 v2 key）。
+    static let modeKey = "ui.homeDock.mode.v2"
     /// 默认关闭：全新界面仍在打磨（新界面已知在部分系统/主题下有渲染异常），
     /// 用户可在设置里手动开启，异常时也能一键退回旧界面，不至于整个 App 用不了。
     static let defaultMode: HomeDockMode = .off
