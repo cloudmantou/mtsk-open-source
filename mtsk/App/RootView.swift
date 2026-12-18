@@ -1178,7 +1178,9 @@ struct RootView: View {
                     .transition(.move(edge: .bottom).combined(with: .opacity))
                     .accessibilityIdentifier("home.dock.host")
                 }
-                .frame(width: screenSize.width, height: pageHeight, alignment: .bottom)
+                // 水平对齐用 trailing：收缩态 Dock 宽度缩到加号胶囊时，靠到屏幕右侧，
+                // 不再被 frame 默认 center 居中到屏幕中间。展开态仍撑满宽度不受影响。
+                .frame(width: screenSize.width, height: pageHeight, alignment: .bottomTrailing)
                 .animation(AppMotion.navigation(reduceMotion: reduceMotion), value: isBookshelfEditing)
             }
 
@@ -1274,13 +1276,20 @@ struct RootView: View {
                 ) {}
             }
         }
+        // 沉浸式（方案A·全透明）：顶栏不再铺任何底色，让书架/发现/统计三页内容
+        // 直接延伸到状态栏下，标题浮在内容之上，消除原来 pageCanvas.opacity(0.92) 那条白 bar。
+        // 灯下（山水底）本身是透明页背景、标题为白字，保留一段暗角保证可读；其余主题全透明。
         .background(
-            LinearGradient(
-                colors: [HomeHeaderAppearanceKind.active.hasTransparentPageBackground
-                            ? Color.black.opacity(0.28) : InkPaper.pageCanvas.opacity(0.92),
-                         .clear],
-                startPoint: .top, endPoint: .bottom
-            )
+            Group {
+                if HomeHeaderAppearanceKind.active.hasTransparentPageBackground {
+                    LinearGradient(
+                        colors: [Color.black.opacity(0.30), .clear],
+                        startPoint: .top, endPoint: .bottom
+                    )
+                } else {
+                    Color.clear
+                }
+            }
             .allowsHitTesting(false)
         )
         .frame(maxWidth: .infinity, alignment: .top)
