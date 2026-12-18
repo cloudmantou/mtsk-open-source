@@ -44,6 +44,52 @@ enum LiquidGlassSettings {
     }
 }
 
+/// 把"液态玻璃是否生效"注入环境，供不直接支持 @AppStorage 刷新的
+/// ButtonStyle / ShapeStyle 等读取（例如抽屉菜单行底色要随开关变通透）。
+private struct GlassEnabledKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
+extension EnvironmentValues {
+    var glassEnabled: Bool {
+        get { self[GlassEnabledKey.self] }
+        set { self[GlassEnabledKey.self] = newValue }
+    }
+}
+
+/// 全 App 玻璃质感参数中心。
+///
+/// 过去每个调用点各写各的数值（淡染强度、高光、描边、投影、圆角），
+/// 深浅、厚薄不一致，看起来"不统一、不通透"。现在所有玻璃实现
+/// （原生 / 材质模拟 / 抽屉 / 高光）统一从这里取值——改这一处，全 App 一起变。
+enum GlassSpec {
+    // MARK: 通透度（核心）
+    /// 材质模拟时主色淡染强度。越低越通透（越能透出背后内容），越高越"实"。
+    /// 从 0.32 降到 0.16：玻璃不再糊成一片色块。
+    static let tintOpacity: Double = 0.16
+    /// 抽屉面积大，主色淡染要更淡，否则整块发闷、看不出透。
+    static let drawerTintOpacity: Double = 0.12
+    /// 抽屉菜单行：玻璃开启时行底色的不透明度。
+    /// 从"完全不透明"降到 0.34，底下的玻璃才透得上来；关闭时恢复 1.0。
+    static let drawerRowOpacity: Double = 0.34
+
+    // MARK: 高光描边
+    /// 玻璃边缘受光渐变的亮端 / 暗端。
+    static let highlightLeading: Double = 0.72
+    static let highlightTrailing: Double = 0.06
+    /// 描边线宽。
+    static let strokeWidth: CGFloat = 0.8
+
+    // MARK: 投影（越低越轻盈通透）
+    static let shadowOpacity: Double = 0.10
+    static let shadowRadius: CGFloat = 10
+    static let shadowY: CGFloat = 4
+
+    // MARK: 抽屉右缘高光条（勾出玻璃与内容的分界）
+    static let edgeHighlight: Double = 0.26
+    static let edgeWidth: CGFloat = 1.5
+}
+
 /// 给视图加玻璃背景的统一 modifier。所有页面只调 `appGlass`，
 /// 不直接写 `glassEffect`，这样系统版本兜底与开关切换都只改这一处。
 private struct AppGlassShapeModifier<S: InsettableShape>: ViewModifier {
@@ -90,18 +136,20 @@ private struct AppGlassShapeModifier<S: InsettableShape>: ViewModifier {
                 ZStack {
                     shape.fill(.ultraThinMaterial)
                     if let tint {
-                        shape.fill(tint.opacity(0.32))
+                        shape.fill(tint.opacity(GlassSpec.tintOpacity))
                     }
                     shape.strokeBorder(
                         LinearGradient(
-                            colors: [Color.white.opacity(0.65), Color.white.opacity(0.08)],
+                            colors: [Color.white.opacity(GlassSpec.highlightLeading),
+                                     Color.white.opacity(GlassSpec.highlightTrailing)],
                             startPoint: .topLeading,
                             endPoint: .bottomTrailing
                         ),
-                        lineWidth: 0.8
+                        lineWidth: GlassSpec.strokeWidth
                     )
                 }
-                .shadow(color: Color.black.opacity(0.12), radius: 8, y: 3)
+                .shadow(color: Color.black.opacity(GlassSpec.shadowOpacity),
+                        radius: GlassSpec.shadowRadius, y: GlassSpec.shadowY)
             }
     }
 
@@ -175,7 +223,7 @@ private struct DrawerGlassBackgroundModifier: ViewModifier {
                             if let tint {
                                 Rectangle()
                                     .fill(.clear)
-                                    .glassEffect(.regular.tint(tint.opacity(0.18)), in: Rectangle())
+                                    .glassEffect(.regular.tint(tint.opacity(GlassSpec.drawerTintOpacity)), in: Rectangle())
                             } else {
                                 Rectangle()
                                     .fill(.clear)
@@ -183,9 +231,9 @@ private struct DrawerGlassBackgroundModifier: ViewModifier {
                             }
                             // 右缘高光：玻璃面板的受光边，勾出与内容的分界。
                             Rectangle()
-                                .fill(LinearGradient(colors: [.clear, Color.white.opacity(0.22)],
+                                .fill(LinearGradient(colors: [.clear, Color.white.opacity(GlassSpec.edgeHighlight)],
                                                      startPoint: .leading, endPoint: .trailing))
-                                .frame(width: 1.5)
+                                .frame(width: GlassSpec.edgeWidth)
                         }
                         .ignoresSafeArea()
                     }
@@ -207,11 +255,11 @@ private struct DrawerGlassBackgroundModifier: ViewModifier {
             .background {
                 ZStack(alignment: .trailing) {
                     Rectangle().fill(.ultraThinMaterial)
-                    if let tint { Rectangle().fill(tint.opacity(0.16)) }
+                    if let tint { Rectangle().fill(tint.opacity(GlassSpec.drawerTintOpacity)) }
                     Rectangle()
-                        .fill(LinearGradient(colors: [.clear, Color.white.opacity(0.22)],
+                        .fill(LinearGradient(colors: [.clear, Color.white.opacity(GlassSpec.edgeHighlight)],
                                              startPoint: .leading, endPoint: .trailing))
-                        .frame(width: 1.5)
+                        .frame(width: GlassSpec.edgeWidth)
                 }
                 .ignoresSafeArea()
             }
@@ -233,14 +281,16 @@ private struct GlassHighlightModifier<S: InsettableShape>: ViewModifier {
                 .overlay {
                     shape.strokeBorder(
                         LinearGradient(
-                            colors: [Color.white.opacity(0.55), Color.white.opacity(0.06)],
+                            colors: [Color.white.opacity(GlassSpec.highlightLeading),
+                                     Color.white.opacity(GlassSpec.highlightTrailing)],
                             startPoint: .topLeading,
                             endPoint: .bottomTrailing
                         ),
-                        lineWidth: 0.7
+                        lineWidth: GlassSpec.strokeWidth
                     )
                 }
-                .shadow(color: Color.black.opacity(0.10), radius: 7, y: 3)
+                .shadow(color: Color.black.opacity(GlassSpec.shadowOpacity),
+                        radius: GlassSpec.shadowRadius, y: GlassSpec.shadowY)
         } else {
             content
         }
