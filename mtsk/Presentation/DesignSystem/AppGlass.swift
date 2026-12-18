@@ -62,6 +62,9 @@ private struct AppGlassShapeModifier<S: InsettableShape>: ViewModifier {
         if enabled {
             // 原生调用必须与 `#available` 检查在同一个函数体内，
             // 否则 Swift 不会把可用性上下文传递进子方法。
+            // compiler(>=6.2) 是为了在旧版 Xcode（无 iOS 26 SDK）上也能编译：
+            // 那种构建只用于应急出包，走下面的材质兜底，不含系统原生玻璃。
+            #if compiler(>=6.2)
             if #available(iOS 26.0, *) {
                 if let tint {
                     content.glassEffect(.regular.tint(tint).interactive(interactive), in: shape)
@@ -71,6 +74,9 @@ private struct AppGlassShapeModifier<S: InsettableShape>: ViewModifier {
             } else {
                 simulatedGlass(content)
             }
+            #else
+            simulatedGlass(content)
+            #endif
         } else {
             legacy(content)
         }
@@ -188,11 +194,15 @@ struct AppGlassGroup<Content: View>: View {
 
     var body: some View {
         if enabled {
+            #if compiler(>=6.2)
             if #available(iOS 26.0, *) {
                 GlassEffectContainer(spacing: spacing, content: content)
             } else {
                 content()
             }
+            #else
+            content()
+            #endif
         } else {
             content()
         }

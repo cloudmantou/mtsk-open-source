@@ -116,10 +116,15 @@ struct HomeDockView: View {
     }
 
     /// 加号用系统 SF Symbol 的纯「+」，不再叠 AI 图标自带的圆圈，避免双圈偏心。
+    /// 收缩态点它只展开 Dock（不直接弹菜单），展开态才弹「添加」。
     private var addButton: some View {
         Button {
-            if shrunk { expand() }
-            onAdd()
+            if shrunk {
+                expand()
+            } else {
+                resetIdle()
+                onAdd()
+            }
         } label: {
             Image(systemName: "plus")
                 .font(.system(size: 22, weight: .semibold))

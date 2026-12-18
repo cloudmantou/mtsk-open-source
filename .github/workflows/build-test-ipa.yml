@@ -93,3 +93,45 @@ jobs:
           path: ${{ runner.temp }}/launch-smoke.xcresult
           if-no-files-found: ignore
           retention-days: 7
+
+  # 备用出包机：macos-26 机群经常排不到机器，排队十几分钟后被平台直接取消（无日志无产物）。
+  # macos-15 用 Xcode 16 编译，靠源码里的 `#if compiler(>=6.2)` 隔离 iOS 26 专属 API，
+  # 走材质兜底（没有系统原生玻璃），但功能完整，可用于应急安装与排查。
+  build-fallback:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Select Xcode
+        run: sudo xcode-select -s /Applications/Xcode.app/Contents/Developer
+
+      - name: Xcode version
+        run: xcodebuild -version
+
+      - name: Resolve Swift packages
+        run: xcodebuild -resolvePackageDependencies -project mtsk.xcodeproj -scheme mtsk
+
+      - name: Archive (unsigned, no native glass)
+        run: |
+          xcodebuild -project mtsk.xcodeproj -scheme mtsk \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -archivePath "$RUNNER_TEMP/mtsk-fallback.xcarchive" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
+            archive
+
+      - name: Pack IPA
+        run: |
+          mkdir -p "$RUNNER_TEMP/ipa/Payload"
+          cp -R "$RUNNER_TEMP/mtsk-fallback.xcarchive/Products/Applications/mtsk.app" \
+                "$RUNNER_TEMP/ipa/Payload/mtsk.app"
+          cd "$RUNNER_TEMP/ipa"
+          zip -qry "$RUNNER_TEMP/mtsk-fallback.ipa" Payload
+
+      - name: Upload fallback IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: mtsk-fallback-unsigned
+          path: ${{ runner.temp }}/mtsk-fallback.ipa
+          if-no-files-found: error
+          retention-days: 14

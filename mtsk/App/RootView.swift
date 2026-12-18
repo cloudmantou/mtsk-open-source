@@ -3329,6 +3329,8 @@ extension View {
         fullScreenBack: FullScreenBackAction? = nil
     ) -> some View {
         // 栈底页没有可返回的地方，照旧真隐藏：它的安全区会随首页内容自己变，透明栏的高度校正跟不住。
+        // compiler(>=6.2)：scrollEdgeEffectHidden 是 iOS 26 新 API，旧版 Xcode 应急出包时走下面的分支。
+        #if compiler(>=6.2)
         if #available(iOS 26.0, *), hidden, !isNavigationRoot {
             // iOS 26 起栏一隐藏（或藏掉返回键），系统返回手势（边缘与正文左侧）就收不到触摸，左滑返回整页失效。
             // 栏和返回键都留着但看不见：NavigationBackGesture 把栏调成全透明、不接触摸，并把栏占的高度退回给页面。
@@ -3353,6 +3355,21 @@ extension View {
                                           interactiveClose: interactiveClose, fullScreenBack: fullScreenBack)
                 }
         }
+        #else
+        if #available(iOS 17.0, *) {
+            toolbar(hidden ? .hidden : .visible, for: .navigationBar)
+                .background {
+                    navigationBackGesture(isEnabled: allowsBackGesture, onInterceptedBack: onInterceptedBack,
+                                          interactiveClose: interactiveClose, fullScreenBack: fullScreenBack)
+                }
+        } else {
+            navigationBarHidden(hidden)
+                .background {
+                    navigationBackGesture(isEnabled: allowsBackGesture, onInterceptedBack: onInterceptedBack,
+                                          interactiveClose: interactiveClose, fullScreenBack: fullScreenBack)
+                }
+        }
+        #endif
     }
 
     @ViewBuilder
