@@ -60,6 +60,11 @@ struct mtskApp: App {
             if processInfo.arguments.contains("-ui-test-reader-pop-always") {
                 UserDefaults.standard.set(ReaderSwipeGestureAction.exitReader.rawValue, forKey: ReaderSwipeDirection.right.storageKey)
             }
+            // 启动冒烟测试要确定性地走到全新书架界面（底部 Dock）那条渲染路径。
+            if processInfo.arguments.contains("-ui-test-home-dock") {
+                UserDefaults.standard.set(HomeDockMode.on.rawValue, forKey: HomeDockSettings.modeKey)
+                UserDefaults.standard.set(LiquidGlassMode.on.rawValue, forKey: LiquidGlassSettings.modeKey)
+            }
             C15ReadingFlowFixture.applyReaderLayoutOverrides()
         }
         #endif

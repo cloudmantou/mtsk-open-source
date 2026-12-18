@@ -75,7 +75,6 @@ private struct AppGlassShapeModifier<S: InsettableShape>: ViewModifier {
             legacy(content)
         }
     }
-
     /// iOS 18/19：用超薄材质 + 高光描边 + 柔和投影模拟液态玻璃观感。
     /// 有主色时在磨砂层上叠一层半透明主色，得到“有色玻璃”。
     @ViewBuilder

@@ -44,10 +44,22 @@ enum HomeDockSettings {
 
 // MARK: - 底部 Dock 图标
 
+/// Dock 图标一律用 iOS 原生 SF Symbols，不自绘：跟随系统字体、动态字体和深浅色。
 enum HomeDockIcon: String {
     case shelf, discover, stats, search, sort, check, grid, menu
 
-    var image: Image { Image("HomeDock-\(rawValue)") }
+    var systemImage: String {
+        switch self {
+        case .shelf: return "books.vertical"
+        case .discover: return "safari"
+        case .stats: return "chart.bar.xaxis"
+        case .search: return "magnifyingglass"
+        case .sort: return "arrow.up.arrow.down"
+        case .check: return "checkmark"
+        case .grid: return "square.grid.2x2"
+        case .menu: return "line.3.horizontal"
+        }
+    }
 }
 
 // MARK: - 底部 Dock
@@ -128,12 +140,11 @@ struct HomeDockView: View {
             resetIdle()
         } label: {
             VStack(spacing: 3) {
-                icon.image
-                    .renderingMode(.template)
-                    .resizable()
-                    .scaledToFit()
-                    .frame(width: 23, height: 23)
+                Image(systemName: icon.systemImage)
+                    .font(.system(size: 21, weight: selected ? .semibold : .regular))
+                    .symbolRenderingMode(.hierarchical)
                     .foregroundStyle(selected ? HomeDockTokens.accent : HomeDockTokens.iconIdle)
+                    .frame(height: 23)
                 Text(title)
                     .font(.system(size: 10.5, weight: selected ? .semibold : .medium))
                     .foregroundStyle(selected ? HomeDockTokens.accent : HomeDockTokens.iconIdle)
@@ -159,7 +170,7 @@ struct HomeDockView: View {
         .buttonStyle(HomeDockPressStyle(reduceMotion: reduceMotion))
         .accessibilityLabel(title)
         .accessibilityAddTraits(selected ? .isSelected : [])
-        .accessibilityIdentifier("home.dock.\(page.rawValue)")
+        .accessibilityIdentifier("home.dock.\(page.accessibilityKey)")
     }
 
     @ViewBuilder
@@ -168,11 +179,9 @@ struct HomeDockView: View {
             resetIdle()
             action()
         } label: {
-            icon.image
-                .renderingMode(.template)
-                .resizable()
-                .scaledToFit()
-                .frame(width: 23, height: 23)
+            Image(systemName: icon.systemImage)
+                .font(.system(size: 21, weight: .regular))
+                .symbolRenderingMode(.hierarchical)
                 .foregroundStyle(HomeDockTokens.iconActive)
                 .frame(width: 44, height: 44)
                 .contentShape(Circle())
