@@ -1178,9 +1178,9 @@ struct RootView: View {
                     HomeDockView(
                         mode: $homeMode,
                         showsStats: showHomeReadingStats,
-                        expandSignal: $dockExpandSignal,
                         onSearch: { presentSearch() },
-                        onAdd: { showDockImportMenu = true }
+                        onAdd: { showDockImportMenu = true },
+                        expandSignal: $dockExpandSignal
                     )
                     .padding(.horizontal, 16)
                     .padding(.bottom, bottomSafeAreaInset + 6)
