@@ -1,0 +1,19 @@
+name: runner-probe
+on:
+  workflow_dispatch:
+jobs:
+  p-macos-15:
+    runs-on: macos-15
+    steps: [{run: echo ok-15}]
+  p-macos-26:
+    runs-on: macos-26
+    steps: [{run: echo ok-26}]
+  p-macos-26-intel:
+    runs-on: macos-26-intel
+    steps: [{run: echo ok-26i}]
+  p-macos-15-intel:
+    runs-on: macos-15-intel
+    steps: [{run: echo ok-15i}]
+  p-macos-14:
+    runs-on: macos-14
+    steps: [{run: echo ok-14}]
