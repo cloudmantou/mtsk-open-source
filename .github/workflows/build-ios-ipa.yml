@@ -1,0 +1,934 @@
+name: Build iOS IPA
+
+on:
+  workflow_dispatch:
+    inputs:
+      scheme:
+        description: Xcode Scheme
+        required: true
+        default: mtsk-SelfSigned
+        type: choice
+        options:
+          - mtsk-SelfSigned
+          - mtsk
+      configuration:
+        description: Build Configuration
+        required: true
+        default: SelfSigned
+        type: choice
+        options:
+          - SelfSigned
+          - Release
+          - Debug
+      strip_plugins:
+        description: Remove PlugIns (mtskWidgets.appex) for simpler free-account sideloading
+        required: false
+        default: false
+        type: boolean
+      skip_tests:
+        description: Skip mtskTests unit tests before archiving IPA (emergency builds only)
+        required: false
+        default: false
+        type: boolean
+      skip_release:
+        description: Skip publishing a GitHub Release (run tests, archive, and upload artifact only)
+        required: false
+        default: false
+        type: boolean
+      runner:
+        description: GitHub Actions macOS runner image
+        required: false
+        default: macos-latest
+        type: choice
+        options:
+          - macos-latest
+          - macos-15
+          - macos-15-intel
+      disable_build_cache:
+        description: Disable Xcode compilation cache (CAS) for a clean cold build
+        required: false
+        default: false
+        type: boolean
+  push:
+    branches:
+      - main
+    paths:
+      - "mtsk/**"
+      - "mtskTests/**"
+      - "mtskWidgets/**"
+      - "WidgetShared/**"
+      - "Config/**"
+      - "Vendor/**"
+      - "mtsk.xcodeproj/**"
+      - "tools/**"
+      - ".github/workflows/build-ios-ipa.yml"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-ios-ipa-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-ipa:
+    name: Build Unsigned IPA (${{ inputs.configuration || 'SelfSigned' }}, ${{ inputs.strip_plugins && 'no-widgets' || 'with-widgets' }})
+    runs-on: ${{ inputs.runner || 'macos-latest' }}
+
+    env:
+      SCHEME: ${{ inputs.scheme || 'mtsk-SelfSigned' }}
+      CONFIGURATION: ${{ inputs.configuration || 'SelfSigned' }}
+      STRIP_PLUGINS: ${{ inputs.strip_plugins && 'true' || 'false' }}
+      USE_BUILD_CACHE: ${{ inputs.disable_build_cache && 'false' || 'true' }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Configure build paths
+        run: |
+          echo "SPM_DIR=$RUNNER_TEMP/SourcePackages" >> "$GITHUB_ENV"
+          echo "DERIVED_DATA_DIR=$RUNNER_TEMP/DerivedData" >> "$GITHUB_ENV"
+          echo "CAS_CACHE_DIR=$RUNNER_TEMP/CompilationCache.noindex" >> "$GITHUB_ENV"
+          echo "ARCHIVE_PATH=$RUNNER_TEMP/mtsk.xcarchive" >> "$GITHUB_ENV"
+          echo "IPA_DIR=$RUNNER_TEMP/ipa" >> "$GITHUB_ENV"
+          echo "TEST_RESULT_BUNDLE=$RUNNER_TEMP/TestResults.xcresult" >> "$GITHUB_ENV"
+
+          BASE_BUILD_NUM=$(sed -n 's/^[[:space:]]*CURRENT_PROJECT_VERSION[[:space:]]*=[[:space:]]*//p' Config/Version.xcconfig | tr -d '\r' | tail -n 1 | xargs)
+          VER_COMMIT=$(git log -n 1 --format=%H -- Config/Version.xcconfig 2>/dev/null || true)
+          if [ -n "$BASE_BUILD_NUM" ] && [ -n "$VER_COMMIT" ]; then
+            COMMITS_SINCE=$(git rev-list --count "${VER_COMMIT}..HEAD" 2>/dev/null || echo "0")
+            if [ "${COMMITS_SINCE:-0}" -gt 0 ]; then
+              EFFECTIVE_BUILD_NUM="${BASE_BUILD_NUM}.${COMMITS_SINCE}"
+            else
+              EFFECTIVE_BUILD_NUM="$BASE_BUILD_NUM"
+            fi
+            echo "EFFECTIVE_BUILD_NUM=$EFFECTIVE_BUILD_NUM" >> "$GITHUB_ENV"
+            echo "Computed CURRENT_PROJECT_VERSION=$EFFECTIVE_BUILD_NUM (base=$BASE_BUILD_NUM, commits_since=$COMMITS_SINCE)"
+          fi
+
+      - name: Show Xcode and Swift versions
+        id: xcode
+        run: |
+          CURRENT_XCODE_MAJOR=$(xcodebuild -version | awk '/^Xcode / {split($2, v, "."); print v[1]}')
+          if [ "${CURRENT_XCODE_MAJOR:-0}" -lt 26 ]; then
+            XCODE26=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -n 1 || true)
+            if [ -n "$XCODE26" ]; then
+              echo "Switching from Xcode ${CURRENT_XCODE_MAJOR} to $XCODE26"
+              sudo xcode-select -s "$XCODE26/Contents/Developer"
+            fi
+          fi
+          XCODE_VER=$(xcodebuild -version | awk '/^Xcode / {print $2}')
+          XCODE_BUILD=$(xcodebuild -version | awk '/^Build version / {print $3}')
+          XCODE_MAJOR="${XCODE_VER%%.*}"
+          echo "version=${XCODE_VER}-${XCODE_BUILD}" >> "$GITHUB_OUTPUT"
+          echo "XCODE_MAJOR=${XCODE_MAJOR:-0}" >> "$GITHUB_ENV"
+          if [ "${XCODE_MAJOR:-0}" -ge 26 ]; then
+            echo "cas_supported=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "cas_supported=false" >> "$GITHUB_OUTPUT"
+          fi
+          xcodebuild -version
+          swift --version
+
+      - name: Cache Swift Package Manager dependencies
+        uses: actions/cache@v6
+        with:
+          path: ${{ env.SPM_DIR }}
+          key: spm-${{ runner.os }}-${{ hashFiles('mtsk.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved', 'Vendor/**/Package.swift') }}
+          restore-keys: |
+            spm-${{ runner.os }}-
+
+      - name: Cache Xcode compilation cache (CAS)
+        id: cas_cache
+        if: ${{ env.USE_BUILD_CACHE == 'true' && steps.xcode.outputs.cas_supported == 'true' }}
+        uses: actions/cache@v6
+        with:
+          path: ${{ env.CAS_CACHE_DIR }}
+          key: xcode-cas-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.xcode.outputs.version }}-${{ env.SCHEME }}-${{ env.CONFIGURATION }}-${{ github.sha }}
+          restore-keys: |
+            xcode-cas-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.xcode.outputs.version }}-${{ env.SCHEME }}-${{ env.CONFIGURATION }}-
+            xcode-cas-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.xcode.outputs.version }}-
+
+      - name: Prepare Xcode compilation cache (CAS)
+        if: ${{ env.USE_BUILD_CACHE == 'true' && steps.xcode.outputs.cas_supported == 'true' }}
+        run: |
+          MAX_CAS_MB=2500
+          if [ -d "$CAS_CACHE_DIR" ]; then
+            CAS_MB=$(du -sm "$CAS_CACHE_DIR" | awk '{print $1}')
+            echo "Restored CAS cache size: ${CAS_MB} MB (exact-hit=${{ steps.cas_cache.outputs.cache-hit || 'false' }})"
+            if [ "${CAS_MB:-0}" -gt "$MAX_CAS_MB" ]; then
+              echo "CAS cache exceeds ${MAX_CAS_MB} MB; resetting to avoid GitHub Actions cache bloat"
+              rm -rf "$CAS_CACHE_DIR"
+            fi
+          else
+            echo "No existing CAS cache restored; starting cold"
+          fi
+          mkdir -p "$CAS_CACHE_DIR"
+
+      - name: Resolve Swift Packages
+        run: |
+          xcodebuild -resolvePackageDependencies \
+            -project mtsk.xcodeproj \
+            -scheme "$SCHEME" \
+            -clonedSourcePackagesDirPath "$SPM_DIR"
+
+      - name: Run unit tests (iOS Simulator)
+        if: ${{ !inputs.skip_tests }}
+        run: |
+          set -o pipefail
+          SIM_UDID_FILE="$RUNNER_TEMP/sim-udid.txt"
+          SIM_UDID_FILE="$SIM_UDID_FILE" python3 - <<'PY'
+          import json
+          import os
+          import re
+          import subprocess
+          from pathlib import Path
+
+          data = json.loads(
+              subprocess.check_output(["xcrun", "simctl", "list", "devices", "available", "-j"], text=True)
+          )
+          candidates = []
+          for runtime, devices in data.get("devices", {}).items():
+              if "SimRuntime.iOS-" not in runtime:
+                  continue
+              ver_nums = tuple(int(x) for x in re.findall(r"\d+", runtime.split("SimRuntime.iOS-", 1)[1]))
+              for dev in devices:
+                  if not dev.get("isAvailable", False):
+                      continue
+                  name = dev.get("name", "")
+                  if "iPhone" not in name:
+                      continue
+                  is_se = 1 if "SE" in name else 0
+                  candidates.append((ver_nums, -is_se, name, dev["udid"]))
+          if not candidates:
+              raise SystemExit("No available iOS iPhone Simulator found")
+          candidates.sort(reverse=True)
+          best = candidates[0]
+          print(f"Selected simulator: {best[2]} ({best[3]})")
+          Path(os.environ["SIM_UDID_FILE"]).write_text(best[3], encoding="utf-8")
+          PY
+          SIM_UDID=$(cat "$SIM_UDID_FILE")
+          REPORT_DIR="$RUNNER_TEMP/test-report"
+          rm -rf "$TEST_RESULT_BUNDLE" "$REPORT_DIR"
+          mkdir -p "$REPORT_DIR"
+
+          set -- \
+            -project mtsk.xcodeproj \
+            -scheme "$SCHEME" \
+            -destination "id=$SIM_UDID" \
+            -only-testing:mtskTests \
+            -derivedDataPath "$DERIVED_DATA_DIR" \
+            -clonedSourcePackagesDirPath "$SPM_DIR" \
+            -resultBundlePath "$TEST_RESULT_BUNDLE" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM="" \
+            COMPILER_INDEX_STORE_ENABLE=NO \
+            INDEX_ENABLE_DATA_STORE=NO
+          if [ "${USE_BUILD_CACHE:-false}" = "true" ] && [ "${XCODE_MAJOR:-0}" -ge 26 ]; then
+            set -- "$@" \
+              "COMPILATION_CACHE_ENABLE_CACHING=YES" \
+              "COMPILATION_CACHE_CAS_PATH=$CAS_CACHE_DIR"
+          fi
+
+          set +e
+          xcodebuild test "$@" 2>&1 | tee "$REPORT_DIR/xcodebuild-test.log"
+          TEST_EXIT_CODE=$?
+          set -e
+
+          SUMMARY_FILE="$REPORT_DIR/test-summary.json"
+          if xcrun xcresulttool get test-results summary --path "$TEST_RESULT_BUNDLE" > "$SUMMARY_FILE" 2>/dev/null; then
+            SUMMARY_FILE="$SUMMARY_FILE" python3 - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import json
+          import os
+          from pathlib import Path
+
+          s = json.loads(Path(os.environ["SUMMARY_FILE"]).read_text(encoding="utf-8"))
+          print("### iOS Unit Tests (`mtskTests`)\n")
+          print(
+              f"- Result: `{s.get('result', 'unknown')}` "
+              f"(passed: {s.get('passedTests', 0)}, failed: {s.get('failedTests', 0)}, "
+              f"skipped: {s.get('skippedTests', 0)}, total: {s.get('totalTestCount', 0)})\n"
+          )
+          PY
+          else
+            {
+              echo "### iOS Unit Tests (\`mtskTests\`)"
+              echo ""
+              if [ "$TEST_EXIT_CODE" -eq 0 ]; then
+                echo "- Result: passed (\`$SCHEME\` / \`mtskTests\`)"
+              else
+                echo "- Result: failed with exit code \`$TEST_EXIT_CODE\` (\`$SCHEME\` / \`mtskTests\`)"
+              fi
+              echo ""
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+          exit "$TEST_EXIT_CODE"
+
+      - name: Upload unit test failure logs
+        if: ${{ failure() && !inputs.skip_tests }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: mtskTests-failure-logs
+          path: ${{ runner.temp }}/test-report
+          retention-days: 7
+          if-no-files-found: ignore
+
+      - name: Build and archive iOS app (unsigned)
+        run: |
+          set -o pipefail
+          set -- \
+            -project mtsk.xcodeproj \
+            -scheme "$SCHEME" \
+            -configuration "$CONFIGURATION" \
+            -destination "generic/platform=iOS" \
+            -derivedDataPath "$DERIVED_DATA_DIR" \
+            -archivePath "$ARCHIVE_PATH" \
+            -clonedSourcePackagesDirPath "$SPM_DIR" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM="" \
+            COMPILER_INDEX_STORE_ENABLE=NO \
+            INDEX_ENABLE_DATA_STORE=NO
+          if [ "${USE_BUILD_CACHE:-false}" = "true" ] && [ "${XCODE_MAJOR:-0}" -ge 26 ]; then
+            set -- "$@" \
+              "COMPILATION_CACHE_ENABLE_CACHING=YES" \
+              "COMPILATION_CACHE_CAS_PATH=$CAS_CACHE_DIR"
+          fi
+          if [ -n "${EFFECTIVE_BUILD_NUM:-}" ]; then
+            set -- "$@" "CURRENT_PROJECT_VERSION=$EFFECTIVE_BUILD_NUM"
+          fi
+          xcodebuild archive "$@"
+
+      - name: Report Xcode compilation cache size
+        if: ${{ env.USE_BUILD_CACHE == 'true' && steps.xcode.outputs.cas_supported == 'true' }}
+        run: |
+          if [ -d "$CAS_CACHE_DIR" ]; then
+            CAS_MB=$(du -sm "$CAS_CACHE_DIR" | awk '{print $1}')
+            echo "Final CAS cache size: ${CAS_MB} MB"
+            {
+              echo "### Xcode Compilation Cache (CAS)"
+              echo ""
+              echo "- Enabled: \`true\` (Xcode \`${{ steps.xcode.outputs.version }}\`, arch \`${{ runner.arch }}\`)"
+              echo "- Final CAS size: \`${CAS_MB} MB\`"
+              echo ""
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Verify archive build policy
+        run: |
+          case "$CONFIGURATION" in
+            SelfSigned)
+              python3 tools/premium_build_guard.py archive "$ARCHIVE_PATH" --channel self-signed
+              ;;
+            Release)
+              python3 tools/premium_build_guard.py archive "$ARCHIVE_PATH" --channel app-store
+              ;;
+            *)
+              echo "Skipping archive channel check for configuration: $CONFIGURATION"
+              ;;
+          esac
+
+      - name: Package IPA
+        id: package
+        run: |
+          APP_PATH="$ARCHIVE_PATH/Products/Applications/mtsk.app"
+          if [ ! -d "$APP_PATH" ]; then
+            echo "error: mtsk.app not found at $APP_PATH" >&2
+            exit 1
+          fi
+
+          VERSION=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$APP_PATH/Info.plist")
+          BUILD_NUM=$(/usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "$APP_PATH/Info.plist")
+          SHORT_SHA="${GITHUB_SHA::7}"
+
+          SUFFIX=""
+          VARIANT_KEY="with-widgets"
+          VARIANT_LABEL="带小组件 / With Widgets"
+          rm -rf "$IPA_DIR"
+          mkdir -p "$IPA_DIR/Payload"
+          cp -R "$APP_PATH" "$IPA_DIR/Payload/mtsk.app"
+
+          if [ "$STRIP_PLUGINS" = "true" ]; then
+            rm -rf "$IPA_DIR/Payload/mtsk.app/PlugIns"
+            SUFFIX="-no-widgets"
+            VARIANT_KEY="no-widgets"
+            VARIANT_LABEL="不带小组件 / No Widgets"
+          fi
+
+          IPA_NAME="mtsk-${CONFIGURATION}-v${VERSION}(${BUILD_NUM})-${SHORT_SHA}${SUFFIX}.ipa"
+          IPA_PATH="$IPA_DIR/$IPA_NAME"
+
+          (cd "$IPA_DIR" && zip -qr -y "$IPA_PATH" Payload)
+
+          SHA256=$(shasum -a 256 "$IPA_PATH" | awk '{print $1}')
+          SIZE=$(du -h "$IPA_PATH" | awk '{print $1}')
+
+          echo "ipa_name=$IPA_NAME" >> "$GITHUB_OUTPUT"
+          echo "ipa_path=$IPA_PATH" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "build_num=$BUILD_NUM" >> "$GITHUB_OUTPUT"
+          echo "short_sha=$SHORT_SHA" >> "$GITHUB_OUTPUT"
+          echo "sha256=$SHA256" >> "$GITHUB_OUTPUT"
+          echo "size=$SIZE" >> "$GITHUB_OUTPUT"
+          echo "variant_key=$VARIANT_KEY" >> "$GITHUB_OUTPUT"
+          echo "variant_label=$VARIANT_LABEL" >> "$GITHUB_OUTPUT"
+
+          {
+            echo "### iOS IPA Build Summary"
+            echo ""
+            echo "| Field | Value |"
+            echo "| --- | --- |"
+            echo "| Scheme | \`$SCHEME\` |"
+            echo "| Configuration | \`$CONFIGURATION\` |"
+            echo "| Version | \`$VERSION ($BUILD_NUM)\` |"
+            echo "| Variant | $VARIANT_LABEL (\`$VARIANT_KEY\`) |"
+            echo "| Strip PlugIns | \`$STRIP_PLUGINS\` |"
+            echo "| File | \`$IPA_NAME\` |"
+            echo "| Size | \`$SIZE\` |"
+            echo "| SHA-256 | \`$SHA256\` |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ steps.package.outputs.ipa_name }}
+          path: ${{ steps.package.outputs.ipa_path }}
+          retention-days: 14
+
+      - name: Publish GitHub Release
+        if: ${{ github.ref == 'refs/heads/main' && !inputs.skip_release }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.package.outputs.version }}
+          BUILD_NUM: ${{ steps.package.outputs.build_num }}
+          SHORT_SHA: ${{ steps.package.outputs.short_sha }}
+          IPA_NAME: ${{ steps.package.outputs.ipa_name }}
+          IPA_PATH: ${{ steps.package.outputs.ipa_path }}
+          SHA256: ${{ steps.package.outputs.sha256 }}
+          SIZE: ${{ steps.package.outputs.size }}
+          VARIANT_KEY: ${{ steps.package.outputs.variant_key }}
+          VARIANT_LABEL: ${{ steps.package.outputs.variant_label }}
+        run: |
+          if [ "$CONFIGURATION" = "SelfSigned" ]; then
+            TAG="v${VERSION}-${BUILD_NUM}-${SHORT_SHA}"
+            TITLE="v${VERSION}(${BUILD_NUM})-${SHORT_SHA}"
+          else
+            TAG="v${VERSION}-${BUILD_NUM}-${SHORT_SHA}-${CONFIGURATION}"
+            TITLE="v${VERSION}(${BUILD_NUM})-${SHORT_SHA} (${CONFIGURATION})"
+          fi
+
+          PREV_TAG=$(git describe --tags --abbrev=0 "${GITHUB_SHA}^" 2>/dev/null || true)
+          if [ -n "$PREV_TAG" ]; then
+            RANGE="${PREV_TAG}..${GITHUB_SHA}"
+            COMPARE_URL="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/compare/${PREV_TAG}...${TAG}"
+          else
+            RANGE="${GITHUB_SHA}~1..${GITHUB_SHA}"
+            COMPARE_URL=""
+          fi
+
+          CHANGED_FILES_FILE="$RUNNER_TEMP/changed-files.txt"
+          EXISTING_NOTES_FILE="$RUNNER_TEMP/existing-release-notes.md"
+          NOTES_FILE="$RUNNER_TEMP/release-notes.md"
+
+          CHANGED_FILES=$(git diff --name-status "$RANGE" 2>/dev/null | head -n 30 || true)
+          printf '%s' "$CHANGED_FILES" > "$CHANGED_FILES_FILE"
+          CHANGED_TOTAL=$(git diff --name-only "$RANGE" 2>/dev/null | wc -l | tr -d ' ' || echo "0")
+
+          RELEASE_EXISTS="false"
+          if gh release view "$TAG" --json body --jq '.body // ""' > "$EXISTING_NOTES_FILE" 2>/dev/null; then
+            RELEASE_EXISTS="true"
+          else
+            : > "$EXISTING_NOTES_FILE"
+          fi
+
+          RELEASE_TITLE="$TITLE" \
+          RELEASE_RANGE="$RANGE" \
+          RELEASE_SHA="$GITHUB_SHA" \
+          RELEASE_COMPARE_URL="$COMPARE_URL" \
+          RELEASE_RUN_URL="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
+          RELEASE_RUN_ID="$GITHUB_RUN_ID" \
+          RELEASE_CHANGED_TOTAL="$CHANGED_TOTAL" \
+          CHANGED_FILES_FILE="$CHANGED_FILES_FILE" \
+          EXISTING_NOTES_FILE="$EXISTING_NOTES_FILE" \
+          OUTPUT_NOTES_FILE="$NOTES_FILE" \
+          python3 - <<'PY'
+          from __future__ import annotations
+
+          import os
+          import re
+          import subprocess
+          from pathlib import Path
+
+          START_MARKER = "<!-- mtsk-build-variants:start -->"
+          END_MARKER = "<!-- mtsk-build-variants:end -->"
+          TABLE_HEADER = "| 变体 / Variant | 文件名称 / File | 大小 / Size | SHA-256 | 构建记录 / Run |"
+          TABLE_SEP = "| --- | --- | --- | --- | --- |"
+          CANONICAL_ORDER = ("with-widgets", "no-widgets")
+
+          KNOWN_EN = {
+              "3879fa0": "docs: note unofficial self-signed fork, key changes, and download entry on README",
+              "47561f0": "docs: sync fork README overview while keeping local reader modifications",
+              "583ad96": "docs: point issue feedback link to GitHub Issues",
+              "9efc3fa": "ci: generate bilingual Chinese and English Release notes",
+          }
+
+          KNOWN_ZH = {
+              "8312ff2": "CI：在 GitHub Release 中生成详细更新日志和修改文件列表",
+              "4e0aeef": "阅读器：新增全局昼夜阅读方案，并支持单书独立覆盖",
+              "702c389": "书架：启用自动续读时恢复上次阅读的书籍",
+              "6cfd9b7": "阅读器：统一三层外观方案优先级、隔离原版 PDF/EPUB 昼夜模式、增加自定义背景删除保护、扩大标题段距并修复单元测试",
+              "9bc8384": "阅读模式与续读：新增详情页手动切换阅读模式、清理书源与发现页技术报错，并修复启动自动续读",
+              "1cf9c63": "内容识别与听书：新增正文自动识别阅读模式，并在官方听书服务未配置时自动降级到自定义模型或系统语音",
+          }
+
+
+          def extract_body_line(body: str, pattern: str) -> str:
+              for line in body.splitlines():
+                  m = re.match(pattern, line.strip())
+                  if m:
+                      return m.group(1).strip()
+              return ""
+
+
+          def load_bilingual_commits(commit_range: str, head_sha: str) -> tuple[str, str]:
+              def run_git_log(args: list[str]) -> list[tuple[str, str, str]]:
+                  proc = subprocess.run(
+                      ["git", "log", *args, "--pretty=format:%H%x1f%s%x1f%b%x1e"],
+                      capture_output=True,
+                      text=True,
+                      encoding="utf-8",
+                      errors="replace",
+                      check=False,
+                  )
+                  if proc.returncode != 0:
+                      return []
+                  items: list[tuple[str, str, str]] = []
+                  for record in proc.stdout.split("\x1e"):
+                      rec = record.strip("\r\n")
+                      if not rec:
+                          continue
+                      parts = rec.split("\x1f", 2)
+                      if len(parts) < 2:
+                          continue
+                      sha = parts[0].strip()
+                      subj = parts[1].strip()
+                      body = parts[2] if len(parts) > 2 else ""
+                      if sha:
+                          items.append((sha, subj, body))
+                  return items
+
+              commits = run_git_log([commit_range, "--no-merges"]) if commit_range else []
+              if not commits and head_sha:
+                  commits = run_git_log(["-1", head_sha])
+
+              zh_lines: list[str] = []
+              en_lines: list[str] = []
+              for sha, subj, body in commits:
+                  short = sha[:7]
+                  en_text = (
+                      KNOWN_EN.get(short)
+                      or extract_body_line(body, r"^[Ee]nglish[：:]\s*(.+)$")
+                      or subj
+                  )
+                  zh_text = (
+                      KNOWN_ZH.get(short)
+                      or extract_body_line(body, r"^中文[：:]\s*(.+)$")
+                  )
+                  if not zh_text:
+                      if re.search(r"[\u4e00-\u9fff]", subj):
+                          zh_text = subj
+                      else:
+                          zh_text = f"中文说明待补充：{subj}"
+                  en_lines.append(f"- {en_text} (`{short}`)")
+                  zh_lines.append(f"- {zh_text} (`{short}`)")
+
+              return "\n".join(zh_lines), "\n".join(en_lines)
+
+
+          def normalize_newlines(text: str) -> str:
+              return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
+          def read_text(path: str) -> str:
+              if not path:
+                  return ""
+              p = Path(path)
+              if not p.exists():
+                  return ""
+              return normalize_newlines(p.read_text(encoding="utf-8"))
+
+
+          def escape_cell(value: str) -> str:
+              return value.replace("|", "\\|").strip()
+
+
+          def strip_backticks(value: str) -> str:
+              s = value.strip()
+              if len(s) >= 2 and s.startswith("`") and s.endswith("`"):
+                  return s[1:-1].strip()
+              return s
+
+
+          def format_run_link(run_url: str, run_id: str = "") -> str:
+              url = run_url.strip()
+              if not url:
+                  return "-"
+              if url.startswith("[") and "](" in url and url.endswith(")"):
+                  return url
+              rid = run_id.strip()
+              if not rid:
+                  m = re.search(r"/actions/runs/(\d+)", url)
+                  if m:
+                      rid = m.group(1)
+              label = f"#{rid}" if rid else "View Run"
+              return f"[{label}]({url})"
+
+
+          def variant_display_name(variant_key: str, variant_label: str = "") -> str:
+              if variant_key == "no-widgets":
+                  label = variant_label or "不带小组件 / No Widgets"
+                  return f"{label} (`no-widgets`)"
+              if variant_key == "with-widgets":
+                  label = variant_label or "带小组件 / With Widgets"
+                  return f"{label} (`with-widgets`)"
+              label = variant_label or variant_key
+              return f"{label} (`{variant_key}`)" if variant_key else label
+
+
+          def infer_variant_key(variant_col: str, file_col: str) -> str:
+              if "no-widgets" in variant_col or "No Widgets" in variant_col:
+                  return "no-widgets"
+              if "with-widgets" in variant_col or "With Widgets" in variant_col:
+                  return "with-widgets"
+              if "不带小组件" in variant_col or "无小组件" in variant_col:
+                  return "no-widgets"
+              if "带小组件" in variant_col:
+                  return "with-widgets"
+              filename = strip_backticks(file_col)
+              if "-no-widgets" in filename:
+                  return "no-widgets"
+              if filename:
+                  return filename
+              return variant_col.strip()
+
+
+          def make_row(
+              variant_key: str,
+              variant_label: str,
+              ipa_name: str,
+              size: str,
+              sha256: str,
+              run_url: str,
+              run_id: str = "",
+          ) -> tuple[str, str, str, str, str]:
+              return (
+                  escape_cell(variant_display_name(variant_key, variant_label)),
+                  f"`{escape_cell(ipa_name)}`",
+                  f"`{escape_cell(size)}`" if size.strip() else "-",
+                  f"`{escape_cell(sha256)}`" if sha256.strip() else "-",
+                  format_run_link(run_url, run_id),
+              )
+
+
+          def parse_variant_table(block: str) -> dict[str, tuple[str, str, str, str, str]]:
+              rows: dict[str, tuple[str, str, str, str, str]] = {}
+              for raw_line in block.splitlines():
+                  line = raw_line.strip()
+                  if not line.startswith("|") or not line.endswith("|"):
+                      continue
+                  cells = [c.strip() for c in re.split(r"(?<!\\)\|", line[1:-1])]
+                  if len(cells) < 5:
+                      continue
+                  if cells[0] in ("变体名称", "变体", "变体 / Variant", "Variant"):
+                      continue
+                  if all(re.fullmatch(r":?-{3,}:?", c) for c in cells[:5]):
+                      continue
+                  key = infer_variant_key(cells[0], cells[1])
+                  rows[key] = (cells[0], cells[1], cells[2], cells[3], cells[4])
+              return rows
+
+
+          def render_variant_block(rows: dict[str, tuple[str, str, str, str, str]]) -> str:
+              ordered_keys = [k for k in CANONICAL_ORDER if k in rows]
+              ordered_keys.extend(k for k in rows if k not in CANONICAL_ORDER)
+              lines = [START_MARKER, TABLE_HEADER, TABLE_SEP]
+              for key in ordered_keys:
+                  c0, c1, c2, c3, c4 = rows[key]
+                  lines.append(f"| {c0} | {c1} | {c2} | {c3} | {c4} |")
+              lines.append(END_MARKER)
+              return "\n".join(lines)
+
+
+          def upsert_row(
+              rows: dict[str, tuple[str, str, str, str, str]],
+              current_key: str,
+              current_ipa_name: str,
+              current_row: tuple[str, str, str, str, str],
+          ) -> dict[str, tuple[str, str, str, str, str]]:
+              updated: dict[str, tuple[str, str, str, str, str]] = {}
+              for key, row in rows.items():
+                  if key == current_key:
+                      continue
+                  if strip_backticks(row[1]) == current_ipa_name:
+                      continue
+                  updated[key] = row
+              updated[current_key] = current_row
+              return updated
+
+
+          def build_artifacts_subsection(variant_block: str) -> str:
+              return "\n".join([
+                  "### 产物清单 / Build Artifacts",
+                  "",
+                  "- **带小组件 / With Widgets (`with-widgets`)**：保留桌面小组件扩展 (`strip_plugins=false`) / Includes widget extension",
+                  "- **不带小组件 / No Widgets (`no-widgets`)**：移除 `PlugIns` (`strip_plugins=true`，文件名含 `-no-widgets`)，适合免费个人账号侧载 / Strips `PlugIns` for free-account sideloading",
+                  "",
+                  variant_block,
+              ])
+
+
+          def build_info_section(
+              title: str,
+              scheme: str,
+              configuration: str,
+              compare_url: str,
+              variant_block: str,
+          ) -> str:
+              lines = [
+                  "## 构建信息 / Build information",
+                  "",
+                  f"- **版本 / Version**：`{title}`",
+                  f"- **Scheme / Configuration**：`{scheme}` / `{configuration}`",
+              ]
+              if compare_url:
+                  lines.append(f"- **完整变更对比 / Full diff**：{compare_url}")
+              lines.append("")
+              lines.append(build_artifacts_subsection(variant_block))
+              return "\n".join(lines)
+
+
+          def build_fresh_notes(
+              commit_list_zh: str,
+              commit_list_en: str,
+              changed_files: str,
+              changed_total: int,
+              info_section: str,
+          ) -> str:
+              sections = [
+                  "## 更新内容 / Changes",
+                  "",
+                  "### 中文",
+                  "",
+                  commit_list_zh.strip() or "- 无提交记录",
+                  "",
+                  "### English",
+                  "",
+                  commit_list_en.strip() or "- No commits found",
+              ]
+              if changed_files.strip():
+                  sections.extend([
+                      "",
+                      f"## 修改范围 / Changed files（共 {changed_total} 个文件 / {changed_total} files）",
+                      "",
+                      "```text",
+                      changed_files.rstrip("\n"),
+                  ])
+                  if changed_total > 30:
+                      remaining = changed_total - 30
+                      sections.append(
+                          f"... 其余 {remaining} 个文件见下方完整变更对比 / {remaining} more files in full diff below"
+                      )
+                  sections.append("```")
+              sections.extend(["", info_section])
+              return "\n".join(sections).rstrip() + "\n"
+
+
+          def parse_legacy_build_section(
+              section_text: str,
+          ) -> tuple[dict[str, tuple[str, str, str, str, str]], str]:
+              file_match = re.search(
+                  r"(?m)^-\s*(?:\*\*)?(?:产物文件|IPA)[^：:\n]*[：:]\s*(?:`([^`]+)`|([^\s（]+?\.ipa))(?:\s*[（(]([^）)]+)[）)])?",
+                  section_text,
+              )
+              if not file_match:
+                  return {}, ""
+              legacy_file = (file_match.group(1) or file_match.group(2) or "").strip()
+              legacy_size = (file_match.group(3) or "").strip()
+
+              strip_match = re.search(
+                  r"(?m)^-\s*(?:\*\*)?(?:移除小组件|Strip PlugIns)[^：:\n]*[：:]\s*`?(true|false)`?",
+                  section_text,
+              )
+              if strip_match:
+                  legacy_key = "no-widgets" if strip_match.group(1) == "true" else "with-widgets"
+              else:
+                  legacy_key = "no-widgets" if "-no-widgets" in legacy_file else "with-widgets"
+
+              sha_match = re.search(
+                  r"(?m)^-\s*(?:\*\*)?SHA-256[^：:\n]*[：:]\s*`?([0-9a-fA-F]{16,64})`?",
+                  section_text,
+              )
+              legacy_sha = sha_match.group(1).strip() if sha_match else ""
+
+              run_match = re.search(
+                  r"(?m)^-\s*(?:\*\*)?(?:构建记录|Build)[^：:\n]*[：:]\s*(\S+)",
+                  section_text,
+              )
+              legacy_run = run_match.group(1).strip() if run_match else ""
+
+              compare_match = re.search(
+                  r"(?m)^-\s*(?:\*\*)?(?:完整变更对比|Full diff)[^：:\n]*[：:]\s*(\S+)",
+                  section_text,
+              )
+              legacy_compare = compare_match.group(1).strip() if compare_match else ""
+
+              legacy_row = make_row(legacy_key, "", legacy_file, legacy_size, legacy_sha, legacy_run)
+              return {legacy_key: legacy_row}, legacy_compare
+
+
+          def merge_release_notes(
+              existing_body: str,
+              *,
+              title: str,
+              scheme: str,
+              configuration: str,
+              variant_key: str,
+              variant_label: str,
+              ipa_name: str,
+              size: str,
+              sha256: str,
+              run_url: str,
+              run_id: str,
+              compare_url: str,
+              commit_list_zh: str,
+              commit_list_en: str,
+              changed_files: str,
+              changed_total: int,
+          ) -> str:
+              existing = normalize_newlines(existing_body)
+              current_row = make_row(
+                  variant_key, variant_label, ipa_name, size, sha256, run_url, run_id
+              )
+
+              if not existing.strip():
+                  variant_block = render_variant_block({variant_key: current_row})
+                  info_section = build_info_section(
+                      title, scheme, configuration, compare_url, variant_block
+                  )
+                  return build_fresh_notes(
+                      commit_list_zh, commit_list_en, changed_files, changed_total, info_section
+                  )
+
+              marker_pattern = re.compile(
+                  re.escape(START_MARKER) + r".*?" + re.escape(END_MARKER),
+                  re.DOTALL,
+              )
+              marker_match = marker_pattern.search(existing)
+              if marker_match:
+                  rows = parse_variant_table(marker_match.group(0))
+                  rows = upsert_row(rows, variant_key, ipa_name, current_row)
+                  new_block = render_variant_block(rows)
+                  merged = existing[: marker_match.start()] + new_block + existing[marker_match.end() :]
+                  return merged.rstrip() + "\n"
+
+              build_heading = re.search(
+                  r"(?m)^## 构建信息(?:\s*/\s*Build information)?\s*$", existing
+              )
+              if build_heading:
+                  next_heading = re.search(r"(?m)^##\s+", existing[build_heading.end() :])
+                  section_end = (
+                      build_heading.end() + next_heading.start() if next_heading else len(existing)
+                  )
+                  legacy_section = existing[build_heading.start() : section_end]
+                  legacy_rows, legacy_compare = parse_legacy_build_section(legacy_section)
+                  if legacy_rows:
+                      rows = upsert_row(legacy_rows, variant_key, ipa_name, current_row)
+                      variant_block = render_variant_block(rows)
+                      effective_compare = legacy_compare or compare_url
+                      new_info_section = build_info_section(
+                          title, scheme, configuration, effective_compare, variant_block
+                      )
+                      prefix = existing[: build_heading.start()].rstrip()
+                      suffix = existing[section_end:].lstrip("\n")
+                      parts = []
+                      if prefix:
+                          parts.append(prefix)
+                      parts.append(new_info_section)
+                      if suffix:
+                          parts.append(suffix.rstrip())
+                      return "\n\n".join(parts).rstrip() + "\n"
+
+                  variant_block = render_variant_block({variant_key: current_row})
+                  subsection = build_artifacts_subsection(variant_block)
+                  before = existing[:section_end].rstrip()
+                  after = existing[section_end:].lstrip("\n")
+                  if after:
+                      return f"{before}\n\n{subsection}\n\n{after.rstrip()}\n"
+                  return f"{before}\n\n{subsection}\n"
+
+              variant_block = render_variant_block({variant_key: current_row})
+              info_section = build_info_section(
+                  title, scheme, configuration, compare_url, variant_block
+              )
+              return f"{existing.rstrip()}\n\n{info_section}\n"
+
+
+          def main() -> None:
+              strip_plugins = os.environ.get("STRIP_PLUGINS", "false").lower() == "true"
+              variant_key = os.environ.get("VARIANT_KEY") or (
+                  "no-widgets" if strip_plugins else "with-widgets"
+              )
+              variant_label = os.environ.get("VARIANT_LABEL") or (
+                  "不带小组件 / No Widgets" if variant_key == "no-widgets" else "带小组件 / With Widgets"
+              )
+              changed_total_raw = os.environ.get("RELEASE_CHANGED_TOTAL", "0").strip()
+              changed_total = int(changed_total_raw) if changed_total_raw.isdigit() else 0
+
+              commit_list_zh, commit_list_en = load_bilingual_commits(
+                  os.environ.get("RELEASE_RANGE", ""),
+                  os.environ.get("RELEASE_SHA", ""),
+              )
+
+              result = merge_release_notes(
+                  existing_body=read_text(os.environ.get("EXISTING_NOTES_FILE", "")),
+                  title=os.environ["RELEASE_TITLE"],
+                  scheme=os.environ["SCHEME"],
+                  configuration=os.environ["CONFIGURATION"],
+                  variant_key=variant_key,
+                  variant_label=variant_label,
+                  ipa_name=os.environ["IPA_NAME"],
+                  size=os.environ["SIZE"],
+                  sha256=os.environ["SHA256"],
+                  run_url=os.environ["RELEASE_RUN_URL"],
+                  run_id=os.environ.get("RELEASE_RUN_ID", ""),
+                  compare_url=os.environ.get("RELEASE_COMPARE_URL", ""),
+                  commit_list_zh=commit_list_zh,
+                  commit_list_en=commit_list_en,
+                  changed_files=read_text(os.environ.get("CHANGED_FILES_FILE", "")),
+                  changed_total=changed_total,
+              )
+
+              output_path = Path(os.environ["OUTPUT_NOTES_FILE"])
+              output_path.write_text(result, encoding="utf-8")
+
+
+          if __name__ == "__main__":
+              main()
+          PY
+
+          if [ "$RELEASE_EXISTS" = "true" ]; then
+            gh release upload "$TAG" "$IPA_PATH" --clobber
+            gh release edit "$TAG" --title "$TITLE" --notes-file "$NOTES_FILE"
+          else
+            gh release create "$TAG" "$IPA_PATH" \
+              --target "$GITHUB_SHA" \
+              --title "$TITLE" \
+              --notes-file "$NOTES_FILE"
+          fi
