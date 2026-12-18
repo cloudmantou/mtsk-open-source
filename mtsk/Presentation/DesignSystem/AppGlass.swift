@@ -144,6 +144,78 @@ extension View {
     func glassHighlight<S: InsettableShape>(in shape: S) -> some View {
         modifier(GlassHighlightModifier(shape: shape))
     }
+
+    /// 侧边栏抽屉的液态玻璃背景：随液态玻璃开关统一生效。
+    /// 开启时用主题色淡染的原生玻璃（能透出后面的书架内容），关闭时回退到传入的不透明底色。
+    /// - Parameters:
+    ///   - tint: 玻璃的主题色淡染；为 nil 用中性玻璃。
+    ///   - fallback: 关闭玻璃时的不透明底色（各主题原本的背景色）。
+    func drawerGlassBackground(tint: Color? = nil, fallback: Color) -> some View {
+        modifier(DrawerGlassBackgroundModifier(tint: tint, fallback: fallback))
+    }
+}
+
+/// 抽屉玻璃背景实现：自读液态玻璃开关，和 Dock/顶栏共用同一套判定。
+private struct DrawerGlassBackgroundModifier: ViewModifier {
+    let tint: Color?
+    let fallback: Color
+    @AppStorage(LiquidGlassSettings.modeKey) private var modeRaw = LiquidGlassSettings.defaultMode.rawValue
+
+    private var enabled: Bool {
+        LiquidGlassSettings.isEnabled(mode: LiquidGlassSettings.mode(fromRaw: modeRaw))
+    }
+
+    func body(content: Content) -> some View {
+        if enabled {
+            #if compiler(>=6.2)
+            if #available(iOS 26.0, *) {
+                content
+                    .background {
+                        ZStack(alignment: .trailing) {
+                            if let tint {
+                                Rectangle()
+                                    .fill(.clear)
+                                    .glassEffect(.regular.tint(tint.opacity(0.18)), in: Rectangle())
+                            } else {
+                                Rectangle()
+                                    .fill(.clear)
+                                    .glassEffect(.regular, in: Rectangle())
+                            }
+                            // 右缘高光：玻璃面板的受光边，勾出与内容的分界。
+                            Rectangle()
+                                .fill(LinearGradient(colors: [.clear, Color.white.opacity(0.22)],
+                                                     startPoint: .leading, endPoint: .trailing))
+                                .frame(width: 1.5)
+                        }
+                        .ignoresSafeArea()
+                    }
+            } else {
+                simulatedDrawer(content)
+            }
+            #else
+            simulatedDrawer(content)
+            #endif
+        } else {
+            content.background(fallback.ignoresSafeArea())
+        }
+    }
+
+    /// iOS 18/19：超薄材质 + 主题色淡染 + 右缘高光模拟玻璃。
+    @ViewBuilder
+    private func simulatedDrawer(_ content: Content) -> some View {
+        content
+            .background {
+                ZStack(alignment: .trailing) {
+                    Rectangle().fill(.ultraThinMaterial)
+                    if let tint { Rectangle().fill(tint.opacity(0.16)) }
+                    Rectangle()
+                        .fill(LinearGradient(colors: [.clear, Color.white.opacity(0.22)],
+                                             startPoint: .leading, endPoint: .trailing))
+                        .frame(width: 1.5)
+                }
+                .ignoresSafeArea()
+            }
+    }
 }
 
 /// `glassHighlight` 的实现：内部自读开关，content 就是被装饰的原视图，不会丢失层级。

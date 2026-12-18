@@ -152,7 +152,8 @@ struct DrawerSidebar: View {
             }
             .accessibilityIdentifier("drawer.menu.scroll")
         }
-        .background(XiangseStyle.drawerBackground)
+        // 液态玻璃开关开启时，抽屉背景改为玻璃（透出后面书架）；关闭时回到原主题底色。
+        .drawerGlassBackground(tint: XiangseStyle.drawerBackground, fallback: XiangseStyle.drawerBackground)
         .ignoresSafeArea()
     }
 
@@ -233,15 +234,9 @@ struct DrawerSidebar: View {
             }
             .accessibilityIdentifier("drawer.menu.scroll")
         }
-        .background {
-            ZStack {
-                LinearGradient(colors: [InkPaper.drawerTop, InkPaper.drawerBottom],
-                               startPoint: .top, endPoint: .bottom)
-                RadialGradient(colors: [InkPaper.accent.opacity(0.16), .clear],
-                               center: .topLeading, startRadius: 0, endRadius: 360)
-            }
-            .ignoresSafeArea()
-        }
+        // 液态玻璃：关闭时保留原渐变，开启时换成主题色淡染的玻璃。
+        .drawerGlassBackground(tint: InkPaper.drawerTop,
+                               fallback: InkPaper.drawerBottom)
         .ignoresSafeArea()
     }
 
