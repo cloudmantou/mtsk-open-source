@@ -103,12 +103,10 @@ struct UnifiedBackButton: View {
             // 玻璃圆形背景
             .background {
                 if style.hasBackground {
+                    // 统一走 appGlass：iOS 26 原生玻璃、低版本材质兜底、随开关切换，
+                    // 参数全 App 一致（见 GlassSpec），不再各写各的 material。
                     Circle()
-                        .fill(InkPaper.surface.opacity(0.6))
-                        .background {
-                            Circle()
-                                .fill(.ultraThinMaterial)
-                        }
+                        .appGlass(in: Circle(), fallback: InkPaper.surface.opacity(0.6))
                 }
             }
             .contentShape(Rectangle())
@@ -178,12 +176,10 @@ struct UnifiedToolButton: View {
             )
             .background {
                 if style == .glassmorphic {
+                    // 统一走 appGlass：iOS 26 原生玻璃、低版本材质兜底、随开关切换，
+                    // 参数全 App 一致（见 GlassSpec），不再各写各的 material。
                     Circle()
-                        .fill(InkPaper.surface.opacity(0.6))
-                        .background {
-                            Circle()
-                                .fill(.ultraThinMaterial)
-                        }
+                        .appGlass(in: Circle(), fallback: InkPaper.surface.opacity(0.6))
                 }
             }
             .contentShape(Rectangle())
