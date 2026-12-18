@@ -20,6 +20,7 @@ struct MeTabView: View {
     @State private var selectedDestination: MeDestination?
     @State private var showsDictionaryRules = false
     @AppStorage(ReadingStatsHomePreference.key) private var showHomeReadingStats = ReadingStatsHomePreference.defaultValue
+    @AppStorage(BookshelfResumeCardPreference.key) private var showResumeCard = BookshelfResumeCardPreference.defaultValue
     @AppStorage("bs_notifyOnUpdate") private var notifyOnUpdate = false
     @ObservedObject private var ttsProfiles = TTSProfileStore.shared
     @AppStorage("bs_autoAddOnRead") private var autoAddOnRead = false
@@ -69,6 +70,8 @@ struct MeTabView: View {
                         }
                     Toggle(String(localized: "首页显示统计"), isOn: $showHomeReadingStats)
                         .accessibilityIdentifier("settings.home.readingStatsTab")
+                    Toggle(String(localized: "首页显示阅读进度"), isOn: $showResumeCard)
+                        .accessibilityIdentifier("settings.home.readingProgressCard")
                     Toggle("显示书架更新标记", isOn: $showsUpdateBadge)
                         .accessibilityIdentifier("settings.bookshelf.updateBadge")
                     Toggle("启动后继续上次阅读", isOn: $autoRead)

@@ -7,6 +7,12 @@
 
 import SwiftUI
 
+/// 书架顶部「阅读进度」大卡是否显示（设置页可关，关掉后只留书架列表）。
+enum BookshelfResumeCardPreference {
+    static let key = "home.showReadingProgressCard"
+    static let defaultValue = true
+}
+
 struct HomeImportActions {
     let onScanSource: () -> Void
     let onImportDocument: () -> Void
@@ -159,6 +165,8 @@ struct BookshelfHomePane<Detail: View, Reader: View>: View {
     @ObservedObject var viewModel: BookshelfViewModel
     @ObservedObject var localLibrary: LocalBookLibrary
     @ObservedObject private var readingModeOverrides = BookReadingModeOverrideStore.shared
+    /// 顶部「阅读进度」大卡开关（设置页控制）。
+    @AppStorage(BookshelfResumeCardPreference.key) private var showResumeCard = BookshelfResumeCardPreference.defaultValue
     let viewportWidth: CGFloat
     let bottomSafeAreaInset: CGFloat
     let displayMode: BookshelfDisplayMode
@@ -244,7 +252,7 @@ struct BookshelfHomePane<Detail: View, Reader: View>: View {
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 0, pinnedViews: [.sectionHeaders]) {
-                if selectedShelf == .primary, !isEditing,
+                if showResumeCard, selectedShelf == .primary, !isEditing,
                    let book = ShelfResumeBook.latest(online: filteredBooks, local: filteredLocalBooks,
                                                      lastReading: LastActualReadingStore.shared.latest) {
                     resumeButton(book)
