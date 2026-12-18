@@ -2849,7 +2849,7 @@ private struct AppearanceSettingsSection: View {
             Text("外观与反馈")
         } footer: {
             VStack(alignment: .leading, spacing: 4) {
-                Text("切换界面风格后会重新加载；关闭振动反馈后，App 内的按键、目录和列表操作均不触发振动。液态玻璃在 iOS 18 及以上可用：选“自动”时随系统开启，低于 iOS 18 自动关闭；也可手动始终开启或关闭。“全新书架界面”在 iOS 26 及以上自动开启，更低版本默认关闭：顶部标题沉浸式显示，操作按钮收进底部可收缩的悬浮栏。")
+                Text("切换界面风格后会重新加载；关闭振动反馈后，App 内的按键、目录和列表操作均不触发振动。液态玻璃在 iOS 18 及以上可用：选“自动”时随系统开启，低于 iOS 18 自动关闭；也可手动始终开启或关闭。“全新书架界面”是测试中的新布局（顶部沉浸标题 + 底部可收缩悬浮栏），默认关闭；开启后若出现显示异常，把这里改回“关闭”即可恢复原样。")
                 if let reason = store.fallbackReason {
                     (Text(Image(systemName: "exclamationmark.triangle.fill")) + Text(" " + reason))
                         .foregroundStyle(.orange)

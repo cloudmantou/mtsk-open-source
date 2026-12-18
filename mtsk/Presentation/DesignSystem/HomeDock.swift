@@ -24,7 +24,9 @@ enum HomeDockMode: Int, CaseIterable {
 /// 全新界面的统一设置与系统能力判定，仿 `LiquidGlassSettings`。
 enum HomeDockSettings {
     static let modeKey = "ui.homeDock.mode"
-    static let defaultMode: HomeDockMode = .automatic
+    /// 默认关闭：全新界面仍在打磨（新界面已知在部分系统/主题下有渲染异常），
+    /// 用户可在设置里手动开启，异常时也能一键退回旧界面，不至于整个 App 用不了。
+    static let defaultMode: HomeDockMode = .off
 
     /// 新界面所需下限 iOS 26（全屏手势 + 新液态玻璃）。
     static var systemSupportsNewUI: Bool {
@@ -209,29 +211,27 @@ struct HomeDockView: View {
 
 // MARK: - 玻璃背景（对齐 AppGlass 参数）
 
-/// 与 AppGlass 一致：超薄材质 + 半透明白 + 0.8pt 白色渐变描边；关闭时用实色兜底。
+/// Dock 底板：走全局统一的 `appGlass`（iOS 26 原生 glassEffect，低版本材质兜底），
+/// 再叠一层半透明白和 0.8pt 渐变描边。不在这里手写 Material，避免与原生玻璃混用出问题。
 private struct HomeDockGlassBackground: View {
-    @AppStorage(LiquidGlassSettings.modeKey) private var glassModeRaw = LiquidGlassSettings.defaultMode.rawValue
-
-    private var glassEnabled: Bool {
-        LiquidGlassSettings.isEnabled(mode: LiquidGlassSettings.mode(fromRaw: glassModeRaw))
-    }
-
     var body: some View {
-        ZStack {
-            if glassEnabled {
-                Capsule(style: .continuous).fill(.ultraThinMaterial)
-                Capsule(style: .continuous).fill(Color.white.opacity(0.42))
-            } else {
-                Capsule(style: .continuous).fill(HomeDockTokens.solidFallback)
+        Capsule(style: .continuous)
+            .appGlass(in: Capsule(style: .continuous),
+                      fallback: HomeDockTokens.solidFallback)
+            .overlay {
+                Capsule(style: .continuous)
+                    .fill(Color.white.opacity(0.28))
+                    .allowsHitTesting(false)
             }
-            Capsule(style: .continuous)
-                .strokeBorder(
-                    LinearGradient(colors: [Color.white.opacity(0.65), Color.white.opacity(0.08)],
-                                   startPoint: .topLeading, endPoint: .bottomTrailing),
-                    lineWidth: 0.8
-                )
-        }
+            .overlay {
+                Capsule(style: .continuous)
+                    .strokeBorder(
+                        LinearGradient(colors: [Color.white.opacity(0.65), Color.white.opacity(0.08)],
+                                       startPoint: .topLeading, endPoint: .bottomTrailing),
+                        lineWidth: 0.8
+                    )
+                    .allowsHitTesting(false)
+            }
     }
 }
 
@@ -263,12 +263,7 @@ private struct HomeDockPressStyle: ButtonStyle {
 struct HomeDockHeader: View {
     let title: String
     let onOpenMenu: () -> Void
-    @AppStorage(LiquidGlassSettings.modeKey) private var glassModeRaw = LiquidGlassSettings.defaultMode.rawValue
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    private var glassEnabled: Bool {
-        LiquidGlassSettings.isEnabled(mode: LiquidGlassSettings.mode(fromRaw: glassModeRaw))
-    }
 
     var body: some View {
         HStack {
@@ -286,11 +281,10 @@ struct HomeDockHeader: View {
                     .font(.system(size: 18, weight: .regular))
                     .foregroundStyle(HomeDockTokens.iconActive)
                     .frame(width: 42, height: 42)
-                    .background {
-                        Circle().fill(glassEnabled ? Color.white.opacity(0.42) : HomeDockTokens.solidFallback)
-                        if glassEnabled {
-                            Circle().fill(.ultraThinMaterial)
-                        }
+                    // 走全局统一的玻璃入口：iOS 26 用原生 glassEffect，低版本用材质兜底，
+                    // 不在这里手写 Material，避免与原生玻璃混用出问题。
+                    .appGlass(in: Circle(), fallback: HomeDockTokens.solidFallback)
+                    .overlay {
                         Circle().strokeBorder(Color.white.opacity(0.62), lineWidth: 0.8)
                     }
                     .contentShape(Circle())

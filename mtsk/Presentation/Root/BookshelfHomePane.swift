@@ -176,6 +176,9 @@ struct BookshelfHomePane<Detail: View, Reader: View>: View {
     var navigationResetRevision: Int = 0
     var onOpenDiscover: (() -> Void)? = nil
     var onShowPrimaryShelf: (() -> Void)? = nil
+    /// 书架内容区有滚动/触摸时回调（全新界面用它让收缩的底部 Dock 重新展开）。
+    /// 手势挂在 ScrollView 内部，不与抽屉手势和滑删手势抢。
+    var onUserInteraction: (() -> Void)? = nil
     /// 下拉更新的结果提示（装配层转给全局 toast）。
     var onToast: ((String) -> Void)? = nil
     var onToggleDisplayMode: (() -> Void)? = nil
@@ -305,6 +308,11 @@ struct BookshelfHomePane<Detail: View, Reader: View>: View {
         .frame(width: viewportWidth)
         .bookshelfVerticalBounce()
         .accessibilityIdentifier("bookshelf.scroll")
+        // 内容被滑动/触摸时通知外层：全新界面用它让收缩的底部 Dock 重新展开。
+        // simultaneous 不抢占 ScrollView 自身的滚动手势，也不与抽屉、滑删手势冲突。
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 0).onChanged { _ in onUserInteraction?() }
+        )
         .overlay(alignment: .topTrailing) {
             if let progress = viewModel.catalogRefreshProgress {
                 refreshBanner(progress)

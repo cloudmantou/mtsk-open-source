@@ -1089,6 +1089,9 @@ struct RootView: View {
                         onShowPrimaryShelf: {
                             selectedShelfRaw = BookshelfShelfSelection.primary.rawValue
                         },
+                        onUserInteraction: {
+                            if homeDockEnabled { dockExpandSignal += 1 }
+                        },
                         onToast: { appState.showToast($0) },
                         onToggleDisplayMode: {
                             bookshelfDisplayModeRaw = (bookshelfDisplayMode == .cover ? BookshelfDisplayMode.list : .cover).rawValue
@@ -1156,13 +1159,6 @@ struct RootView: View {
                     }
                 }
             }
-            // 内容区任意触摸/滚动都让收缩的 Dock 重新展开（新界面下才生效）。
-            .simultaneousGesture(
-                TapGesture().onEnded { if homeDockEnabled { dockExpandSignal += 1 } }
-            )
-            .simultaneousGesture(
-                DragGesture(minimumDistance: 8).onEnded { _ in if homeDockEnabled { dockExpandSignal += 1 } }
-            )
             .frame(width: screenSize.width, height: pageHeight)
             .background(HomeHeaderAppearanceKind.active.hasTransparentPageBackground ? Color.clear : InkPaper.pageCanvas)
             .modifier(InkDrawerPushEffect(

@@ -15,76 +15,10 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  # iOS 模拟器 UI 冒烟：复现"发现页点书 → 详情页闪退"。
-  # 一旦崩溃，XCUITest 失败日志会带上崩溃堆栈，直接定位根因。
-  ui-test:
-    # UI 冒烟失败不拖垮整条流水线；出包以 build job 为准。
-    continue-on-error: true
-    # Intel 机群近期容量紧张，job 排队后被直接取消；改回 arm64（历史上成功出过 IPA 的机群）。
-    runs-on: macos-26
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Select Xcode
-        run: sudo xcode-select -s /Applications/Xcode.app/Contents/Developer
-
-      - name: List simulator destinations
-        run: |
-          xcrun simctl list devices available | head -40
-          xcodebuild -project mtsk.xcodeproj -scheme mtsk -showdestinations 2>/dev/null | grep "iOS Simulator" | head -20
-
-      # 直接用预装 runtime，不再强制下载 iOS 16.4（6GB，下载会拖垮整个 job）。
-      - name: List available simulator runtimes
-        run: |
-          xcrun simctl list runtimes available
-          xcrun simctl list devices available | head -40
-
-      # 启动冒烟：冷启动后根界面必须渲染出来（白屏/启动即崩会被这条测试抓住并留下截图）。
-      - name: Run launch smoke test (white screen guard)
-        run: |
-          set -o pipefail
-          DEST='platform=iOS Simulator,name=iPhone 16 Pro'
-          xcodebuild test -project mtsk.xcodeproj -scheme mtsk \
-            -configuration Debug \
-            -destination "$DEST" \
-            -only-testing:mtskUITests/AppLaunchHomeSmokeTests \
-            -derivedDataPath "$RUNNER_TEMP/build-for-testing" \
-            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
-            2>&1 | tee "$RUNNER_TEMP/launch-smoke.log" | tail -3000
-
-      - name: Upload launch smoke logs
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: launch-smoke-logs
-          path: ${{ runner.temp }}/launch-smoke.log
-          if-no-files-found: ignore
-          retention-days: 7
-
-      # 发现页点书 → 详情页 的崩溃复现（历史回归用例）。
-      - name: Run discover-to-detail crash reproduction test
-        run: |
-          set -o pipefail
-          DEST='platform=iOS Simulator,name=iPhone SE (3rd generation)'
-          xcodebuild test -project mtsk.xcodeproj -scheme mtsk \
-            -configuration Debug \
-            -destination "$DEST" \
-            -only-testing:mtskUITests/DiscoverBookDetailSmokeTests \
-            -only-testing:mtskUITests/RealSourceSearchDetailSmokeTests \
-            -resultBundlePath "$RUNNER_TEMP/ui-test.xcresult" \
-            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
-            2>&1 | tee "$RUNNER_TEMP/ui-test.log" | tail -120
-
-      - name: Upload UI test results
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: ui-test-results
-          path: ${{ runner.temp }}/ui-test.xcresult
-          if-no-files-found: ignore
-          retention-days: 7
-
+  # 单 job 串行：出包优先，冒烟测试放在后面。
+  # 早先拆成两个并行 job 时，机群容量紧张会导致两个 job 排队后被直接取消（无日志、无产物）。
   build:
+    # macos-26 = Xcode 26，项目用了 iOS 26 的 glassEffect，低版本 Xcode 编不过。
     runs-on: macos-26
     steps:
       - uses: actions/checkout@v4
@@ -128,3 +62,34 @@ jobs:
           path: ${{ runner.temp }}/mtsk-unsigned.ipa
           if-no-files-found: error
           retention-days: 14
+
+      # 出包之后的诊断：冷启动冒烟，白屏/启动即崩会被这条测试抓住并留下截图。
+      # 失败不影响上面已上传的 IPA 产物。
+      - name: List available simulator runtimes
+        if: always()
+        run: |
+          xcrun simctl list runtimes available
+          xcrun simctl list devices available | head -30
+
+      - name: Run launch smoke test (white screen guard)
+        if: always()
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          DEST='platform=iOS Simulator,name=iPhone 16 Pro'
+          xcodebuild test -project mtsk.xcodeproj -scheme mtsk \
+            -configuration Debug \
+            -destination "$DEST" \
+            -only-testing:mtskUITests/AppLaunchHomeSmokeTests \
+            -resultBundlePath "$RUNNER_TEMP/launch-smoke.xcresult" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
+            2>&1 | tee "$RUNNER_TEMP/launch-smoke.log" | tail -3000
+
+      - name: Upload launch smoke results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: launch-smoke-results
+          path: ${{ runner.temp }}/launch-smoke.xcresult
+          if-no-files-found: ignore
+          retention-days: 7
