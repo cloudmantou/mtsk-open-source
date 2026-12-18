@@ -365,8 +365,9 @@ private struct DrawerRowButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .background(configuration.isPressed ? Color.white.opacity(0.08) : Color.clear)
-            // 玻璃开启时行底半透明，让背后玻璃透上来；关闭时恢复原来的不透明色。
-            .background(XiangseStyle.drawerRow.opacity(glassEnabled ? GlassSpec.drawerRowOpacity : 1))
+            // 系统原生玻璃开启时行底彻底透明：整块抽屉是一整片连续玻璃，
+            // 不再铺一行行不透明色块把玻璃和色散盖住；关闭时才恢复原主题色。
+            .background(glassEnabled ? Color.clear : XiangseStyle.drawerRow)
     }
 }
 
