@@ -100,6 +100,12 @@ jobs:
       - name: Resolve Swift packages
         run: xcodebuild -resolvePackageDependencies -project mtsk.xcodeproj -scheme mtsk
 
+      # 秒级门禁：成员初始化参数顺序错位是本项目反复踩的坑
+      # （HomeDockView 的 expandSignal 位置，连挂三次 Archive 才发现）。
+      # 放在 Archive 之前，纯 Python 无需编译，几秒就能拦下来。
+      - name: Static check (memberwise init order)
+        run: python3 tools/local_static_check.py
+
       - name: Archive (unsigned)
         run: |
           xcodebuild -project mtsk.xcodeproj -scheme mtsk \
