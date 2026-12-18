@@ -199,16 +199,12 @@ struct HomeDockView: View {
             .frame(maxWidth: .infinity, minHeight: 54)
             .background {
                 if selected {
-                    // 选中态果冻胶囊：原生玻璃 + 半透明强调色 + 高光描边，
-                    // 弹簧过渡是"果冻"手感的关键（缩放回弹），跟随减弱动态效果设置。
+                    // 选中态：纯系统原生液态玻璃（iOS 26 .glassEffect），不叠任何手绘描边/投影。
+                    // 手绘白边会盖住玻璃边缘的色散折射——这正是 segmented 有彩虹边、这里没有的原因。
+                    // 只留极淡强调色填充帮助辨识选中项，玻璃本色与色散交给系统渲染。
                     Capsule(style: .continuous)
                         .fill(HomeDockTokens.accentSoft)
                         .appGlass(in: Capsule(style: .continuous), fallback: HomeDockTokens.solidFallback)
-                        .overlay(
-                            Capsule(style: .continuous)
-                                .strokeBorder(Color.white.opacity(0.7), lineWidth: 0.9)
-                        )
-                        .shadow(color: HomeDockTokens.accent.opacity(0.22), radius: 6, y: 2)
                         .padding(.horizontal, 8)
                         .padding(.vertical, 1)
                         .transition(.asymmetric(
@@ -268,33 +264,12 @@ struct HomeDockView: View {
 /// 再叠多层高光/描边/投影，让"果冻玻璃"在深色背景上也明显可见（纯 regular 玻璃在黑底上几乎看不见）。
 private struct HomeDockGlassBackground: View {
     var body: some View {
+        // 纯系统原生液态玻璃：不再叠手绘高光带 / 描边 / 投影。
+        // 那些手绘层压在玻璃边缘，会盖住 iOS 26 原生玻璃的色散折射，
+        // 和「列表/精选」那种系统 segmented 的通透质感不一致。去掉后与系统控件同一套渲染。
         Capsule(style: .continuous)
-            // 传淡色调：原生玻璃在 iOS 26 得到有色质感，低版本模拟玻璃也有底色，开关关闭时走 fallback。
             .appGlass(in: Capsule(style: .continuous),
-                      tint: Color.white.opacity(0.14),
                       fallback: HomeDockTokens.solidFallback)
-            .overlay {
-                // 顶部高光带：模拟玻璃上缘的光线折射，是"果冻感"的主要来源。
-                Capsule(style: .continuous)
-                    .fill(
-                        LinearGradient(
-                            colors: [Color.white.opacity(0.42), Color.white.opacity(0.05), Color.clear],
-                            startPoint: .top, endPoint: .center
-                        )
-                    )
-                    .allowsHitTesting(false)
-            }
-            .overlay {
-                // 清晰的高光描边：深色模式也能勾出玻璃轮廓。
-                Capsule(style: .continuous)
-                    .strokeBorder(
-                        LinearGradient(colors: [Color.white.opacity(0.75), Color.white.opacity(0.12)],
-                                       startPoint: .topLeading, endPoint: .bottomTrailing),
-                        lineWidth: 1.1
-                    )
-                    .allowsHitTesting(false)
-            }
-            .shadow(color: Color.black.opacity(0.18), radius: 12, y: 5)
     }
 }
 
@@ -353,16 +328,12 @@ struct HomeDockHeader: View {
                         .font(.system(size: 18, weight: .regular))
                         .foregroundStyle(HomeDockTokens.iconActive)
                         .frame(width: 42, height: 42)
-                        // 走全局统一的玻璃入口：iOS 26 用原生 glassEffect，低版本用材质兜底，
-                        // 不在这里手写 Material，避免与原生玻璃混用出问题。
+                        // 纯系统原生液态玻璃：不叠手绘描边/投影，保留原生色散折射，
+                        // 与「列表/精选」system segmented 质感一致。
                         .appGlass(in: Circle(), fallback: HomeDockTokens.solidFallback)
-                        .overlay {
-                            Circle().strokeBorder(Color.white.opacity(0.62), lineWidth: 0.8)
-                        }
                         .contentShape(Circle())
                 }
                 .buttonStyle(HomeDockPressStyle(reduceMotion: reduceMotion))
-                .shadow(color: .black.opacity(0.10), radius: 7, y: 3)
                 .accessibilityLabel(actionLabel)
                 .accessibilityIdentifier(actionIdentifier)
             }
