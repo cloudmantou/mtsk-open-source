@@ -135,3 +135,10 @@ jobs:
           path: ${{ runner.temp }}/mtsk-fallback.ipa
           if-no-files-found: error
           retention-days: 14
+
+  # 临时探测：更大规格 macOS runner 是否可用（独立容量池）。
+  probe-runner:
+    runs-on: macos-26-xlarge
+    steps:
+      - name: hello
+        run: echo probe-ok
