@@ -76,7 +76,8 @@ struct HomeDockView: View {
     /// 是否显示「统计」标签（跟随原设置，"关闭阅读统计"时隐藏，保持功能一致）。
     let showsStats: Bool
     let onSearch: () -> Void
-    let onAdd: () -> Void
+    /// 导入动作：展开态的「+」用原生 Menu 展示（带图标、锚定按钮、原生弹出动画）。
+    let importActions: HomeImportActions
     /// 外部交互信号（屏幕任意触摸/滚动时由父层递增），收到即展开，避免只能点小加号展开。
     @Binding var expandSignal: Int
 
@@ -146,28 +147,36 @@ struct HomeDockView: View {
         .accessibilityIdentifier("home.dock")
     }
 
-    /// 加号用系统 SF Symbol 的纯「+」，不再叠 AI 图标自带的圆圈，避免双圈偏心。
-    /// 收缩态点它只展开 Dock（不直接弹菜单），展开态才弹「添加」。
+    /// 加号用系统 SF Symbol 的纯「+」。
+    /// 收缩态：点它只展开 Dock；展开态：原生 Menu，从按钮位置弹出带图标的菜单，
+    /// 锚定位置和弹出动画都跟系统一致，不再用居中的 confirmationDialog。
+    @ViewBuilder
     private var addButton: some View {
-        Button {
-            if shrunk {
-                expand()
-            } else {
-                resetIdle()
-                onAdd()
+        if shrunk {
+            Button { expand() } label: { addPlusGlyph }
+                .buttonStyle(HomeDockPressStyle(reduceMotion: reduceMotion))
+                .accessibilityLabel(String(localized: "展开"))
+                .accessibilityIdentifier("home.dock.add")
+        } else {
+            // Menu 自带原生按压与弹出反馈，不套自定义 ButtonStyle，保持系统原生手感。
+            Menu {
+                HomeImportMenuItems(actions: importActions)
+            } label: {
+                addPlusGlyph
             }
-        } label: {
-            Image(systemName: "plus")
-                .font(.system(size: 22, weight: .semibold))
-                .foregroundStyle(.white)
-                .frame(width: 44, height: 44)
-                .background(Circle().fill(HomeDockTokens.accent))
-                .contentShape(Circle())
+            .accessibilityLabel(String(localized: "添加"))
+            .accessibilityIdentifier("home.dock.add")
         }
-        .buttonStyle(HomeDockPressStyle(reduceMotion: reduceMotion))
-        .shadow(color: HomeDockTokens.accent.opacity(0.3), radius: 6, y: 3)
-        .accessibilityLabel(String(localized: "添加"))
-        .accessibilityIdentifier("home.dock.add")
+    }
+
+    private var addPlusGlyph: some View {
+        Image(systemName: "plus")
+            .font(.system(size: 22, weight: .semibold))
+            .foregroundStyle(.white)
+            .frame(width: 44, height: 44)
+            .background(Circle().fill(HomeDockTokens.accent))
+            .contentShape(Circle())
+            .shadow(color: HomeDockTokens.accent.opacity(0.3), radius: 6, y: 3)
     }
 
     @ViewBuilder

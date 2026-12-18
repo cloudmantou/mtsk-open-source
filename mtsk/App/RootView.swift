@@ -260,8 +260,6 @@ struct RootView: View {
 
     /// 全新书架界面（沉浸顶栏 + 底部 Dock）开关，跟「液态玻璃」同款三态三值。
     @AppStorage(HomeDockSettings.modeKey) private var homeDockModeRaw = HomeDockSettings.defaultMode.rawValue
-    /// 底部 Dock 的「+」复用原顶栏导入入口的菜单。
-    @State private var showDockImportMenu = false
     /// 屏幕任意触摸/滚动时递增，让收缩的 Dock 自动展开。
     @State private var dockExpandSignal = 0
     private var homeDockEnabled: Bool {
@@ -760,14 +758,8 @@ struct RootView: View {
             localLibrary: localBookLibrary
         )
     }
-    // 底部 Dock 的「+」：与原顶栏导入按钮共用同一套 HomeImportMenuItems 动作。
-    .confirmationDialog("导入与书源管理", isPresented: $showDockImportMenu, titleVisibility: .visible) {
-        Button(String(localized: "扫码导入书源")) { showsQRSourceScanner = true }
-        Button(String(localized: "导入书籍或书源")) { showsDocumentImport = true }
-        Button(String(localized: "WiFi 传书与字体")) { showsWiFiTransfer = true }
-        Button(String(localized: "书源管理")) { navigationCoordinator.present(.siteManager) }
-        Button(String(localized: "取消"), role: .cancel) {}
-    }
+    // 底部 Dock 的「+」已改用原生 Menu（在 HomeDockView 内锚定按钮弹出），
+    // 不再用居中的 confirmationDialog。
     .alert("本地书籍", isPresented: Binding(get: { localBookLibrary.errorMessage != nil }, set: { if !$0 { localBookLibrary.errorMessage = nil } })) {
         Button("确定", role: .cancel) { localBookLibrary.errorMessage = nil }
     } message: { Text(localBookLibrary.errorMessage ?? "") }
@@ -1178,7 +1170,7 @@ struct RootView: View {
                         mode: $homeMode,
                         showsStats: showHomeReadingStats,
                         onSearch: { presentSearch() },
-                        onAdd: { showDockImportMenu = true },
+                        importActions: homeImportActions,
                         expandSignal: $dockExpandSignal
                     )
                     .padding(.horizontal, 16)
