@@ -18,19 +18,17 @@ jobs:
   # 单 job 串行：出包优先，冒烟测试放在后面。
   # 早先拆成两个并行 job 时，机群容量紧张会导致两个 job 排队后被直接取消（无日志、无产物）。
   build:
-    # xcode-27 = Xcode 27.2，与 build-ipa.yml 用同一个 runner 标签。
-    # macos-26 的托管机群今天极度拥堵（排队 15 分钟即被平台取消、无日志无产物），
-    # xcode-27 是另一个标签/容量池，出包稳定性高得多。
-    runs-on: xcode-27
-    env:
-      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+    # macos-26-intel：实测（2026-12-18）arm64 的 macos-26 / macos-15 / xcode-27 三个标签
+    # 全部排队不動，而 Intel 标签当时能立刻拿到机器。Intel 标签容量池与 arm64 分开，
+    # 拥堵时段反而更可靠。Xcode 版本仍是 26，glassEffect 等 iOS 26 API 照常可用。
+    runs-on: macos-26-intel
     steps:
       - uses: actions/checkout@v4
 
       - name: Select Xcode
         run: |
-          sudo xcode-select -s /Applications/Xcode_27.2.app/Contents/Developer 2>/dev/null \
-            || sudo xcode-select -s /Applications/Xcode.app/Contents/Developer
+          sudo xcode-select -s /Applications/Xcode.app/Contents/Developer 2>/dev/null \
+            || sudo xcode-select -s /Applications/Xcode_27.2.app/Contents/Developer
 
       - name: Xcode version
         run: xcodebuild -version
@@ -104,16 +102,15 @@ jobs:
   # 源码里的 `#if compiler(>=6.2)` 隔离 iOS 26 专属 API，使旧 Xcode 也能编译，
   # 走材质兜底（没有系统原生玻璃），功能完整，可用于应急安装与排查。
   build-fallback:
-    runs-on: xcode-27
-    env:
-      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+    # 备用机同样走 Intel 标签；主 job 被取消时还有一次机会。
+    runs-on: macos-26-intel
     steps:
       - uses: actions/checkout@v4
 
       - name: Select Xcode
         run: |
-          sudo xcode-select -s /Applications/Xcode_27.2.app/Contents/Developer 2>/dev/null \
-            || sudo xcode-select -s /Applications/Xcode.app/Contents/Developer
+          sudo xcode-select -s /Applications/Xcode.app/Contents/Developer 2>/dev/null \
+            || sudo xcode-select -s /Applications/Xcode_27.2.app/Contents/Developer
 
       - name: Xcode version
         run: xcodebuild -version
