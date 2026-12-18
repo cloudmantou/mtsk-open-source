@@ -107,7 +107,7 @@ struct HomeDockView: View {
         .onAppear { resetIdle() }
         .onDisappear { idleWork?.cancel() }
         // 屏幕任意位置触摸/滚动时父层递增信号，这里展开并重新计时。
-        .onDockChange(of: expandSignal) { _ in resetIdle() }
+        .onChangeCompat(of: expandSignal) { _ in resetIdle() }
         .simultaneousGesture(
             DragGesture(minimumDistance: 0).onEnded { _ in resetIdle() }
         )
@@ -301,18 +301,5 @@ struct HomeDockHeader: View {
         }
         .padding(.horizontal, 24)
         .padding(.top, 8)
-    }
-}
-
-// MARK: - iOS 15 兼容的 onChange
-
-private extension View {
-    @ViewBuilder
-    func onDockChange<Value: Equatable>(of value: Value, perform action: @escaping (Value) -> Void) -> some View {
-        if #available(iOS 17.0, *) {
-            onChange(of: value) { _, newValue in action(newValue) }
-        } else {
-            onChange(of: value) { newValue in action(newValue) }
-        }
     }
 }
