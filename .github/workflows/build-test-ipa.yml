@@ -145,3 +145,15 @@ jobs:
           path: ${{ runner.temp }}/mtsk-fallback.ipa
           if-no-files-found: error
           retention-days: 14
+
+  # 临时探测：一次 push 测出哪些 macOS runner 标签现在有机器。
+  # 托管机群今天极拥堵（每个 run 排队约 15 分钟就被平台取消），标签级容量差异很大。
+  probe:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26, macos-26-intel, macos-15-intel]
+    steps:
+      - name: ping
+        run: echo runner-available-${{ matrix.os }}
