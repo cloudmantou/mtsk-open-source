@@ -471,6 +471,10 @@ jobs:
           TABLE_HEADER = "| 变体 / Variant | 文件名称 / File | 大小 / Size | SHA-256 | 构建记录 / Run |"
           TABLE_SEP = "| --- | --- | --- | --- | --- |"
           CANONICAL_ORDER = ("with-widgets", "no-widgets")
+          VARIANT_DESCRIPTIONS = {
+              "with-widgets": "- **带小组件 / With Widgets (`with-widgets`)**：保留桌面小组件扩展 (`strip_plugins=false`) / Includes widget extension",
+              "no-widgets": "- **不带小组件 / No Widgets (`no-widgets`)**：移除 `PlugIns` (`strip_plugins=true`，文件名含 `-no-widgets`)，适合免费个人账号侧载 / Strips `PlugIns` for free-account sideloading",
+          }
 
           KNOWN_EN = {
               "3879fa0": "docs: note unofficial self-signed fork, key changes, and download entry on README",
@@ -683,15 +687,34 @@ jobs:
               return updated
 
 
-          def build_artifacts_subsection(variant_block: str) -> str:
-              return "\n".join([
-                  "### 产物清单 / Build Artifacts",
-                  "",
-                  "- **带小组件 / With Widgets (`with-widgets`)**：保留桌面小组件扩展 (`strip_plugins=false`) / Includes widget extension",
-                  "- **不带小组件 / No Widgets (`no-widgets`)**：移除 `PlugIns` (`strip_plugins=true`，文件名含 `-no-widgets`)，适合免费个人账号侧载 / Strips `PlugIns` for free-account sideloading",
-                  "",
-                  variant_block,
-              ])
+          def is_variant_legend_line(line: str) -> bool:
+              if line in VARIANT_DESCRIPTIONS.values():
+                  return True
+              return bool(
+                  re.match(
+                      r"^-\s+\*\*(?:带小组件|不带小组件|With Widgets|No Widgets)(?:\s|/|\(|（|\*)",
+                      line,
+                  )
+              )
+
+
+          def build_artifacts_subsection(
+              variant_block: str,
+              rows: dict[str, tuple[str, str, str, str, str]],
+          ) -> str:
+              ordered_keys = [k for k in CANONICAL_ORDER if k in rows]
+              ordered_keys.extend(k for k in rows if k not in CANONICAL_ORDER)
+              desc_lines = [
+                  VARIANT_DESCRIPTIONS[k]
+                  for k in ordered_keys
+                  if k in VARIANT_DESCRIPTIONS
+              ]
+              lines = ["### 产物清单 / Build Artifacts", ""]
+              if desc_lines:
+                  lines.extend(desc_lines)
+                  lines.append("")
+              lines.append(variant_block)
+              return "\n".join(lines)
 
 
           def build_info_section(
@@ -700,6 +723,7 @@ jobs:
               configuration: str,
               compare_url: str,
               variant_block: str,
+              rows: dict[str, tuple[str, str, str, str, str]],
           ) -> str:
               lines = [
                   "## 构建信息 / Build information",
@@ -710,7 +734,7 @@ jobs:
               if compare_url:
                   lines.append(f"- **完整变更对比 / Full diff**：{compare_url}")
               lines.append("")
-              lines.append(build_artifacts_subsection(variant_block))
+              lines.append(build_artifacts_subsection(variant_block, rows))
               return "\n".join(lines)
 
 
@@ -818,9 +842,10 @@ jobs:
               )
 
               if not existing.strip():
-                  variant_block = render_variant_block({variant_key: current_row})
+                  rows = {variant_key: current_row}
+                  variant_block = render_variant_block(rows)
                   info_section = build_info_section(
-                      title, scheme, configuration, compare_url, variant_block
+                      title, scheme, configuration, compare_url, variant_block, rows
                   )
                   return build_fresh_notes(
                       commit_list_zh, commit_list_en, changed_files, changed_total, info_section
@@ -835,6 +860,27 @@ jobs:
                   rows = parse_variant_table(marker_match.group(0))
                   rows = upsert_row(rows, variant_key, ipa_name, current_row)
                   new_block = render_variant_block(rows)
+                  before_marker = existing[: marker_match.start()]
+                  artifacts_headings = list(
+                      re.finditer(
+                          r"(?m)^### 产物清单(?:\s*/\s*Build Artifacts)?\s*$",
+                          before_marker,
+                      )
+                  )
+                  if artifacts_headings:
+                      heading_match = artifacts_headings[-1]
+                      between = before_marker[heading_match.end() :]
+                      between_lines = [
+                          line.strip() for line in between.splitlines() if line.strip()
+                      ]
+                      if all(is_variant_legend_line(line) for line in between_lines):
+                          new_subsection = build_artifacts_subsection(new_block, rows)
+                          merged = (
+                              existing[: heading_match.start()]
+                              + new_subsection
+                              + existing[marker_match.end() :]
+                          )
+                          return merged.rstrip() + "\n"
                   merged = existing[: marker_match.start()] + new_block + existing[marker_match.end() :]
                   return merged.rstrip() + "\n"
 
@@ -853,7 +899,7 @@ jobs:
                       variant_block = render_variant_block(rows)
                       effective_compare = legacy_compare or compare_url
                       new_info_section = build_info_section(
-                          title, scheme, configuration, effective_compare, variant_block
+                          title, scheme, configuration, effective_compare, variant_block, rows
                       )
                       prefix = existing[: build_heading.start()].rstrip()
                       suffix = existing[section_end:].lstrip("\n")
@@ -865,17 +911,19 @@ jobs:
                           parts.append(suffix.rstrip())
                       return "\n\n".join(parts).rstrip() + "\n"
 
-                  variant_block = render_variant_block({variant_key: current_row})
-                  subsection = build_artifacts_subsection(variant_block)
+                  rows = {variant_key: current_row}
+                  variant_block = render_variant_block(rows)
+                  subsection = build_artifacts_subsection(variant_block, rows)
                   before = existing[:section_end].rstrip()
                   after = existing[section_end:].lstrip("\n")
                   if after:
                       return f"{before}\n\n{subsection}\n\n{after.rstrip()}\n"
                   return f"{before}\n\n{subsection}\n"
 
-              variant_block = render_variant_block({variant_key: current_row})
+              rows = {variant_key: current_row}
+              variant_block = render_variant_block(rows)
               info_section = build_info_section(
-                  title, scheme, configuration, compare_url, variant_block
+                  title, scheme, configuration, compare_url, variant_block, rows
               )
               return f"{existing.rstrip()}\n\n{info_section}\n"
 
