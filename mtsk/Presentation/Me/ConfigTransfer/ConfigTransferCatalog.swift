@@ -368,6 +368,8 @@ enum ConfigTransferCatalog {
 
     private static let bookshelfSwitches: [ConfigTransferSwitch] = [
         ConfigTransferSwitch("bs_sortType", .string, "书架排序方式", .bookshelf),
+        ConfigTransferSwitch("bookshelf.resumeCardMode", .string, "书架顶部续读卡", .bookshelf,
+                             validator: stringIn(["followTheme", "show", "hide"])),
         ConfigTransferSwitch("bs_updateType", .string, "书架更新策略", .bookshelf),
         ConfigTransferSwitch("bs_notifyOnUpdate", .bool, "新章节通知", .bookshelf),
         ConfigTransferSwitch("bs_showUpdateBadge", .bool, "显示更新标记", .bookshelf),
@@ -437,7 +439,8 @@ enum ConfigTransferCatalog {
     private static let interfaceSwitches: [ConfigTransferSwitch] = [
         ConfigTransferSwitch("home.showReadingStatsTab", .bool, "首页显示阅读统计", .interface),
         ConfigTransferSwitch("sourceCheck.showBanner", .bool, "显示书源检测横幅", .interface),
-        ConfigTransferSwitch("discover.prefersCurated", .bool, "发现页优先显示精选", .interface),
+        ConfigTransferSwitch("discover.displayMode", .string, "发现页展示模式", .interface,
+                             validator: stringIn(["followTheme", "list", "curated"])),
         ConfigTransferSwitch("dengxia.discover.listGrid", .bool, "发现页列表/网格", .interface)
     ]
 
@@ -484,6 +487,13 @@ enum ConfigTransferCatalog {
         { value in
             guard case .double(let number) = value else { return false }
             return number.isFinite && range.contains(number)
+        }
+    }
+
+    private static func stringIn(_ allowed: Set<String>) -> @Sendable (ConfigTransferValue) -> Bool {
+        { value in
+            guard case .string(let text) = value else { return false }
+            return allowed.contains(text)
         }
     }
 
