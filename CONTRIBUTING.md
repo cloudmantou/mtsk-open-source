@@ -38,6 +38,10 @@
 
 ## 发起和审查 Pull Request
 
+提交前在仓库根目录运行 `python -X utf8 -B tools/check_collaboration.py`。已提交的功能分支请按[测试与回归验证规范](docs/测试与回归验证规范.md)选择比较基线。只需要 Git 和 Python 3，无需 Xcode。
+
+面向本 Fork 的 `main` 提交 PR 时，[PR quality](.github/workflows/pr-quality.yml) 会检查模块依赖、文档链接、主题边界及脚本自测。错误会让检查失败，提醒请在 PR 中说明复用选择和平台限制。普通功能提交请避免使用 `[skip ci]`，它也会跳过 PR 检查。是否强制通过后才能合并取决于仓库的分支规则。
+
 按 [PR 模板](.github/pull_request_template.md)描述变更。默认先用草稿沟通尚未验证的部分。提交前检查 `git status --short`、`git diff --check HEAD` 及未跟踪文件。已提交的分支还要对照实际目标分支审查整个 PR 差异。
 
 审查者先看用户能否完成目标，再核对共享调用方、回退措施和证据。涉及 UI 的变更尽量提供相同条件下的截图或录屏。缺少真机或构建条件时列明未验证事项。分享前移除账号、凭据、真实书架和个人路径。保留[许可](LICENSE)与[署名说明](NOTICE.md)。

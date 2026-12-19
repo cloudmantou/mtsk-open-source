@@ -1,0 +1,29 @@
+name: PR quality
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review, edited]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-quality-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  static-checks:
+    name: Architecture, docs and themes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          # The PR merge commit and both parents include the exact target snapshot.
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Run build-free checks
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: python3 -X utf8 -B tools/check_collaboration.py --base "$BASE_SHA"
