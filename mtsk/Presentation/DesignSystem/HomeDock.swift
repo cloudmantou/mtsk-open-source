@@ -114,8 +114,9 @@ struct HomeDockView: View {
         }
         .padding(.horizontal, 10)
         .frame(height: shrunk ? 58 : 66)
-        .background(HomeDockGlassBackground())
+        // 只裁剪内容：背景（含外投影）放在裁剪之后，柔和投影才不会被胶囊边界裁掉。
         .clipShape(Capsule(style: .continuous))
+        .background(HomeDockGlassBackground())
         // 收缩态只留加号：44 圆钮 + 左右各 10 padding = 64，给 66 避免挤压。
         // 老大要求：展开/收缩都靠右，不留中间的半截胶囊。
         .frame(maxWidth: shrunk ? 66 : .infinity, alignment: .trailing)
@@ -271,7 +272,10 @@ private struct HomeDockGlassBackground: View {
 
     var body: some View {
         if enabled {
+            // 注意：必须 `.fill(Color.clear)`——未填充的 `Capsule()` 作为 View 会按前景色
+            // （浅色模式黑色）实心渲染，Dock 就会变成一块黑底。清空填充后只剩高光描边 + 投影。
             Capsule(style: .continuous)
+                .fill(Color.clear)
                 .clearGlass(in: Capsule(style: .continuous))
         } else {
             // 关闭玻璃：恢复原来的不透明胶囊底 + 投影。

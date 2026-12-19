@@ -34,6 +34,8 @@ struct DiscoverView<Detail: View>: View {
     let detailFactory: (SearchBookItem) -> Detail
     /// 页面滚动方向回调：true = 手指上滑（Dock 收起），false = 手指下滑（Dock 展开）。
     let onDockScrollDirection: ((Bool) -> Void)?
+    /// 沉浸式标题栏：放在滚动内容最上方，随内容一起滚走（玻璃开启时由根视图传入）。
+    let scrollHeader: AnyView?
 
     private var accent: Color { appearance.accent }
     /// 筛选区超过这么多行才折叠（香色默认全部展开）。
@@ -47,7 +49,8 @@ struct DiscoverView<Detail: View>: View {
         onOpenSourceSettings: @escaping (String) -> Void,
         onSearch: @escaping (String, String?) -> Void,
         detailFactory: @escaping (SearchBookItem) -> Detail,
-        onDockScrollDirection: ((Bool) -> Void)? = nil
+        onDockScrollDirection: ((Bool) -> Void)? = nil,
+        scrollHeader: AnyView? = nil
     ) {
         self.viewModel = viewModel
         self.bottomSafeAreaInset = bottomSafeAreaInset
@@ -57,14 +60,19 @@ struct DiscoverView<Detail: View>: View {
         self.onSearch = onSearch
         self.detailFactory = detailFactory
         self.onDockScrollDirection = onDockScrollDirection
+        self.scrollHeader = scrollHeader
     }
 
     var body: some View {
         VStack(spacing: 0) {
             // 图书瀑布流列表与流式分类容器 (可完整原生滑动，绝不锁屏)
             ScrollView {
+                if let scrollHeader {
+                    scrollHeader
+                        .padding(.top, topContentInset)
+                }
                 discoverContent
-                    .padding(.top, topContentInset)
+                    .padding(.top, scrollHeader == nil ? topContentInset : 0)
                     .padding(.bottom, bottomSafeAreaInset)
             }
             .ignoresSafeArea(.container, edges: topContentInset > 0 ? Edge.Set([.top, .bottom]) : Edge.Set.bottom)

@@ -24,6 +24,8 @@ struct ReadingStatsPage: View {
     var topContentInset: CGFloat = 0
     /// 页面滚动方向回调：true = 手指上滑（Dock 收起），false = 手指下滑（Dock 展开）。
     var onDockScrollDirection: ((Bool) -> Void)? = nil
+    /// 沉浸式标题栏：放在滚动内容最上方，随内容一起滚走（玻璃开启时由根视图传入）。
+    var scrollHeader: AnyView? = nil
 
     @State private var selectedDayID: String?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -62,6 +64,10 @@ struct ReadingStatsPage: View {
 
     var body: some View {
         ScrollView {
+            if let scrollHeader {
+                scrollHeader
+                    .padding(.top, topContentInset)
+            }
             VStack(alignment: .leading, spacing: 14) {
                 headerControls
                 if let errorMessage = viewModel.errorMessage {
@@ -72,7 +78,7 @@ struct ReadingStatsPage: View {
                 timeDistributionCard
             }
             .padding(.horizontal, 18)
-            .padding(.top, (embedsInHome ? 14 : 12) + topContentInset)
+            .padding(.top, (embedsInHome ? 14 : 12) + (scrollHeader == nil ? topContentInset : 0))
             .padding(.bottom, max(24, bottomSafeAreaInset + 20))
         }
         .ignoresSafeArea(.container, edges: statsIgnoredEdges)

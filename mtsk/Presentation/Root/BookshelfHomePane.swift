@@ -200,6 +200,8 @@ struct BookshelfHomePane<Detail: View, Reader: View>: View {
     let onDelete: (BookshelfItemViewData) -> Void
     /// 页面滚动方向回调：true = 手指上滑（内容往下看，Dock 收起），false = 手指下滑（Dock 展开）。
     var onDockScrollDirection: ((Bool) -> Void)? = nil
+    /// 沉浸式标题栏：放在滚动内容最上方，随内容一起滚走（玻璃开启时由根视图传入）。
+    var scrollHeader: AnyView? = nil
     @State private var pendingRoute: BookshelfSecondaryRoute?
     /// 阅读器里点「换源」：带换源页的详情页挂在阅读器的导航目标里面，叠在阅读器上（书架 → 阅读器 → 详情 → 换源）。
     /// 以前是设 pendingRoute，它和 readingItem 是并列在书架上的两个 isPresented 目标，同时为真时
@@ -260,6 +262,9 @@ struct BookshelfHomePane<Detail: View, Reader: View>: View {
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 0, pinnedViews: [.sectionHeaders]) {
+                if let scrollHeader {
+                    scrollHeader
+                }
                 if showResumeCard, selectedShelf == .primary, !isEditing,
                    let book = ShelfResumeBook.latest(online: filteredBooks, local: filteredLocalBooks,
                                                      lastReading: LastActualReadingStore.shared.latest) {
