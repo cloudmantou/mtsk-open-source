@@ -164,7 +164,7 @@ struct DrawerSidebar: View {
             .accessibilityIdentifier("drawer.menu.scroll")
         }
         // 液态玻璃开关开启时，抽屉背景改为玻璃（透出后面书架）；关闭时回到原主题底色。
-        .drawerGlassBackground(tint: XiangseStyle.drawerBackground, fallback: XiangseStyle.drawerBackground)
+        .drawerGlassBackground(fallbackTint: XiangseStyle.drawerBackground)
         .ignoresSafeArea()
     }
 
@@ -173,14 +173,15 @@ struct DrawerSidebar: View {
             HStack(spacing: AppSpacing.small) {
                 Text(title(for: item))
                     .appFont(size: 18)
-                    .foregroundStyle(Color.white.opacity(0.92))
+                    // 抽屉玻璃通透后透出浅色书架，固定白字会看不清；
+                    // 用语义色 .primary 自动适配：浅色模式深色字、深色模式白字。
+                    .foregroundStyle(Color.primary.opacity(0.92))
                     .lineLimit(1)
                     .truncationMode(.middle)
-                // 参考截图：「默认书架 (4本) ✓」，勾紧跟文字、白色。
                 if isChecked(item) {
                     Image(systemName: "checkmark")
                         .font(.system(size: 16, weight: .medium))
-                        .foregroundStyle(Color.white.opacity(0.92))
+                        .foregroundStyle(Color.primary.opacity(0.92))
                 }
                 Spacer(minLength: 0)
                 if item == .announcement, lastReadAnnouncementID != AppAnnouncements.current.id {
@@ -245,9 +246,8 @@ struct DrawerSidebar: View {
             }
             .accessibilityIdentifier("drawer.menu.scroll")
         }
-        // 液态玻璃：关闭时保留原渐变，开启时换成主题色淡染的玻璃。
-        .drawerGlassBackground(tint: InkPaper.drawerTop,
-                               fallback: InkPaper.drawerBottom)
+        // 中性通透玻璃：与主页面一致，永远透出背后的书架内容。
+        .drawerGlassBackground(fallbackTint: InkPaper.drawerTop)
         .ignoresSafeArea()
     }
 
@@ -260,7 +260,8 @@ struct DrawerSidebar: View {
             HStack(spacing: AppSpacing.small) {
                 Text(title(for: item))
                     .appFont(size: 18, weight: checked ? .semibold : .regular)
-                    .foregroundStyle(InkPaper.drawerText.opacity(checked ? 1 : 0.88))
+                    // 中性玻璃透出浅色书架，用语义色自动适配，避免固定白字看不清。
+                    .foregroundStyle(Color.primary.opacity(checked ? 1 : 0.88))
                     .lineLimit(1)
                     .truncationMode(.middle)
                 if checked && isToggle {

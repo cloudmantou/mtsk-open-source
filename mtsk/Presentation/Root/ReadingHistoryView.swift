@@ -147,7 +147,7 @@ struct ReadingHistoryView: View {
         .inkScrollBackground()
         .navigationTitle("阅读足迹")
         .navigationBarTitleDisplayMode(.inline)
-        .hidesNavigationBarCompat(false)
+        .toolbarBackground(.hidden, for: .navigationBar)
         .searchable(text: $viewModel.searchQuery, prompt: Text("搜索书名、作者或章节"))
         .toolbar {
             ToolbarItem(placement: .navigationBarTrailing) {

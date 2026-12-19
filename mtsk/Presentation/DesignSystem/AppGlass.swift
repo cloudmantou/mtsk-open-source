@@ -67,9 +67,10 @@ enum GlassSpec {
     /// 材质模拟时主色淡染强度。越低越通透（越能透出背后内容），越高越"实"。
     /// 从 0.32 降到 0.16：玻璃不再糊成一片色块。
     static let tintOpacity: Double = 0.16
-    /// 抽屉面积大，主色淡染要更淡，否则整块发闷、看不出透。
-    /// 0.26：比原先 0.12 略深，让原生玻璃有足够质感衬住白字，又不盖住边缘色散。
-    static let drawerTintOpacity: Double = 0.26
+    /// 抽屉材质模拟（iOS 18/19）时的主题色淡染，压得很淡保持通透。
+    static let drawerTintOpacity: Double = 0.10
+    /// 开关关闭态：材质上残留的极淡主题色，仅用于区分不同主题，务必通透不发黑。
+    static let drawerClosedTintOpacity: Double = 0.06
 
     // MARK: 高光描边
     /// 玻璃边缘受光渐变的亮端 / 暗端。
@@ -187,20 +188,19 @@ extension View {
         modifier(GlassHighlightModifier(shape: shape))
     }
 
-    /// 侧边栏抽屉的液态玻璃背景：随液态玻璃开关统一生效。
-    /// 开启时用主题色淡染的原生玻璃（能透出后面的书架内容），关闭时回退到传入的不透明底色。
-    /// - Parameters:
-    ///   - tint: 玻璃的主题色淡染；为 nil 用中性玻璃。
-    ///   - fallback: 关闭玻璃时的不透明底色（各主题原本的背景色）。
-    func drawerGlassBackground(tint: Color? = nil, fallback: Color) -> some View {
-        modifier(DrawerGlassBackgroundModifier(tint: tint, fallback: fallback))
+    /// 侧边栏抽屉的液态玻璃背景：与主页面同一套中性玻璃，透出后面的书架内容。
+    /// 开启时用系统原生玻璃（iOS 26）/ 超薄材质（低版本），关闭时用半透明材质兜底——
+    /// 两种状态都是通透的，绝不再出现不透明黑块。
+    /// - Parameter fallbackTint: 关闭玻璃时材质上的极淡主题色染（传主题背景色即可），用于区分主题。
+    func drawerGlassBackground(fallbackTint: Color? = nil) -> some View {
+        modifier(DrawerGlassBackgroundModifier(fallbackTint: fallbackTint))
     }
 }
 
 /// 抽屉玻璃背景实现：自读液态玻璃开关，和 Dock/顶栏共用同一套判定。
+/// 无论开关状态，抽屉始终是通透的玻璃/材质——关闭时只是没有系统色散，绝不变黑块。
 private struct DrawerGlassBackgroundModifier: ViewModifier {
-    let tint: Color?
-    let fallback: Color
+    let fallbackTint: Color?
     @AppStorage(LiquidGlassSettings.modeKey) private var modeRaw = LiquidGlassSettings.defaultMode.rawValue
 
     private var enabled: Bool {
@@ -211,44 +211,36 @@ private struct DrawerGlassBackgroundModifier: ViewModifier {
         if enabled {
             #if compiler(>=6.2)
             if #available(iOS 26.0, *) {
-                // 系统原生液态玻璃：只保留 .glassEffect，色散/折射完全交给系统渲染，
-                // 与「列表/精选」分段控件同一套引擎。不再叠加手绘右缘高光条——
-                // 那条白色高光会盖住玻璃边缘的色散，正是之前看起来"灰、平"的原因。
+                // 系统原生中性玻璃：和「列表/精选」、Dock 同一套引擎，透出后面书架内容。
+                // 不 tint、不叠手绘描边，色散/折射完全交给系统渲染。
                 content
                     .background {
-                        Group {
-                            if let tint {
-                                Rectangle()
-                                    .fill(.clear)
-                                    .glassEffect(.regular.tint(tint.opacity(GlassSpec.drawerTintOpacity)), in: Rectangle())
-                            } else {
-                                Rectangle()
-                                    .fill(.clear)
-                                    .glassEffect(.regular, in: Rectangle())
-                            }
-                        }
-                        .ignoresSafeArea()
+                        Rectangle()
+                            .fill(.clear)
+                            .glassEffect(.regular, in: Rectangle())
+                            .ignoresSafeArea()
                     }
             } else {
-                simulatedDrawer(content)
+                materialDrawer(content, tintOpacity: GlassSpec.drawerTintOpacity)
             }
             #else
-            simulatedDrawer(content)
+            materialDrawer(content, tintOpacity: GlassSpec.drawerTintOpacity)
             #endif
         } else {
-            content.background(fallback.ignoresSafeArea())
+            // 关闭开关：也不做不透明底色，用超薄材质兜底，仅保留极淡主题色区分主题。
+            // 这样抽屉永远通透，不会出现之前那种纯黑板。
+            materialDrawer(content, tintOpacity: GlassSpec.drawerClosedTintOpacity)
         }
     }
 
-    /// iOS 18/19：超薄材质 + 主题色淡染模拟玻璃（该版本系统无色散能力）。
-    /// 同样不叠加手绘高光条，保持与 iOS 26 原生分支一致的干净质感。
+    /// 超薄材质 + 极淡主题色染：iOS 18/19 兜底，以及开关关闭态。无色散能力，但保持通透。
     @ViewBuilder
-    private func simulatedDrawer(_ content: Content) -> some View {
+    private func materialDrawer(_ content: Content, tintOpacity: Double) -> some View {
         content
             .background {
                 ZStack {
                     Rectangle().fill(.ultraThinMaterial)
-                    if let tint { Rectangle().fill(tint.opacity(GlassSpec.drawerTintOpacity)) }
+                    if let fallbackTint { Rectangle().fill(fallbackTint.opacity(tintOpacity)) }
                 }
                 .ignoresSafeArea()
             }

@@ -133,7 +133,7 @@ struct MeTabView: View {
         .sheet(isPresented: $showsDictionaryRules) { ReaderDictionaryRulesView() }
         .navigationTitle("设置")
         .navigationBarTitleDisplayMode(.inline)
-        .hidesNavigationBarCompat(false)
+        .toolbarBackground(.hidden, for: .navigationBar)
         .task {
             await viewModel.loadSummary()
         }
@@ -232,7 +232,7 @@ struct MeTabView: View {
             }
         }
         .navigationBarTitleDisplayMode(.inline)
-        .hidesNavigationBarCompat(false)
+        .toolbarBackground(.hidden, for: .navigationBar)
     }
 }
 
@@ -1423,7 +1423,7 @@ struct CloudBackupPage: View {
             .inkScrollBackground()
             .navigationTitle("备份与同步")
             .navigationBarTitleDisplayMode(.inline)
-            .hidesNavigationBarCompat(false)
+            .toolbarBackground(.hidden, for: .navigationBar)
             .disabled(isICloudWorking)
             .onReceive(container.iCloudBackupController.$isWorking) { isICloudWorking = $0 }
             .premiumPaywallSheet(feature: $exportPaywallFeature)
