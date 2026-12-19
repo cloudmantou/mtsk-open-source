@@ -246,7 +246,19 @@ struct DrawerSidebar: View {
             .accessibilityIdentifier("drawer.menu.scroll")
         }
         // 中性通透玻璃：与主页面一致，永远透出背后的书架内容。
-        .drawerGlassBackground(fallbackTint: InkPaper.drawerTop)
+        // 关闭玻璃时不走纯色 fallback（fallbackTint: nil），由下面恢复原版的渐变 + 朱砂光晕背景。
+        .drawerGlassBackground(fallbackTint: nil)
+        .background {
+            if !glassEnabled {
+                ZStack {
+                    LinearGradient(colors: [InkPaper.drawerTop, InkPaper.drawerBottom],
+                                   startPoint: .top, endPoint: .bottom)
+                    RadialGradient(colors: [InkPaper.accent.opacity(0.16), .clear],
+                                   center: .topLeading, startRadius: 0, endRadius: 360)
+                }
+                .ignoresSafeArea()
+            }
+        }
         .ignoresSafeArea()
     }
 
