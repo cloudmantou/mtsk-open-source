@@ -173,15 +173,14 @@ struct DrawerSidebar: View {
             HStack(spacing: AppSpacing.small) {
                 Text(title(for: item))
                     .appFont(size: 18)
-                    // 抽屉玻璃通透后透出浅色书架，固定白字会看不清；
-                    // 用语义色 .primary 自动适配：浅色模式深色字、深色模式白字。
-                    .foregroundStyle(Color.primary.opacity(0.92))
+                    // 开启玻璃：透出浅色书架，用语义色自动适配；关闭：恢复原来的白字。
+                    .foregroundStyle(glassEnabled ? Color.primary.opacity(0.92) : Color.white.opacity(0.92))
                     .lineLimit(1)
                     .truncationMode(.middle)
                 if isChecked(item) {
                     Image(systemName: "checkmark")
                         .font(.system(size: 16, weight: .medium))
-                        .foregroundStyle(Color.primary.opacity(0.92))
+                        .foregroundStyle(glassEnabled ? Color.primary.opacity(0.92) : Color.white.opacity(0.92))
                 }
                 Spacer(minLength: 0)
                 if item == .announcement, lastReadAnnouncementID != AppAnnouncements.current.id {
@@ -260,8 +259,9 @@ struct DrawerSidebar: View {
             HStack(spacing: AppSpacing.small) {
                 Text(title(for: item))
                     .appFont(size: 18, weight: checked ? .semibold : .regular)
-                    // 中性玻璃透出浅色书架，用语义色自动适配，避免固定白字看不清。
-                    .foregroundStyle(Color.primary.opacity(checked ? 1 : 0.88))
+                    // 开启玻璃：透出浅色书架，用语义色适配；关闭：恢复原来的主题字色。
+                    .foregroundStyle(glassEnabled ? Color.primary.opacity(checked ? 1 : 0.88)
+                                                  : InkPaper.drawerText.opacity(checked ? 1 : 0.88))
                     .lineLimit(1)
                     .truncationMode(.middle)
                 if checked && isToggle {

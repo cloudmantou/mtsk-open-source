@@ -284,14 +284,10 @@ extension View {
         }
     }
 
-    /// 沉浸式顶栏：让导航栏背景透明、内容延伸到栏下（上滑时不被不透明白 bar 截断）。
-    /// `toolbarBackground(_:for:)` 是 iOS 16+ API，需按版本保护；iOS 15 保持系统默认，功能不受影响。
-    @ViewBuilder
+    /// 沉浸式顶栏：跟随液态玻璃开关。
+    /// 开启：导航栏背景透明，内容延伸到栏下，上滑不被不透明白 bar 截断；
+    /// 关闭：恢复系统原本的导航栏表现。
     func immersiveNavigationBarCompat() -> some View {
-        if #available(iOS 16.0, *) {
-            self.toolbarBackground(.hidden, for: .navigationBar)
-        } else {
-            self
-        }
+        modifier(ImmersiveNavigationModifier())
     }
 }

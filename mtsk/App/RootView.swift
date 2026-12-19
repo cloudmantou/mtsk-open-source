@@ -260,10 +260,15 @@ struct RootView: View {
 
     /// 全新书架界面（沉浸顶栏 + 底部 Dock）开关，跟「液态玻璃」同款三态三值。
     @AppStorage(HomeDockSettings.modeKey) private var homeDockModeRaw = HomeDockSettings.defaultMode.rawValue
+    /// 液态玻璃开关：沉浸顶栏背景跟随它，关闭时精确恢复原来的样式。
+    @AppStorage(LiquidGlassSettings.modeKey) private var glassModeRaw = LiquidGlassSettings.defaultMode.rawValue
     /// 屏幕任意触摸/滚动时递增，让收缩的 Dock 自动展开。
     @State private var dockExpandSignal = 0
     private var homeDockEnabled: Bool {
         HomeDockSettings.isEnabled(mode: HomeDockSettings.mode(fromRaw: homeDockModeRaw))
+    }
+    private var liquidGlassEnabled: Bool {
+        LiquidGlassSettings.isEnabled(mode: LiquidGlassSettings.mode(fromRaw: glassModeRaw))
     }
 
     private var visibleHomeModes: [HomeMode] {
@@ -1276,18 +1281,26 @@ struct RootView: View {
                 ) {}
             }
         }
-        // 沉浸式（方案A·全透明）：顶栏不再铺任何底色，让书架/发现/统计三页内容
-        // 直接延伸到状态栏下，标题浮在内容之上，消除原来 pageCanvas.opacity(0.92) 那条白 bar。
-        // 灯下（山水底）本身是透明页背景、标题为白字，保留一段暗角保证可读；其余主题全透明。
+        // 液态玻璃开启：全透明沉浸，内容延伸到状态栏下、标题浮在上面，无白 bar。
+        // 液态玻璃关闭：精确恢复原来的渐变顶栏，界面与没加玻璃功能时一致。
         .background(
             Group {
-                if HomeHeaderAppearanceKind.active.hasTransparentPageBackground {
+                if liquidGlassEnabled {
+                    if HomeHeaderAppearanceKind.active.hasTransparentPageBackground {
+                        // 灯下（山水底）标题是白字，保留一点暗角保证可读。
+                        LinearGradient(colors: [Color.black.opacity(0.30), .clear],
+                                       startPoint: .top, endPoint: .bottom)
+                    } else {
+                        Color.clear
+                    }
+                } else {
+                    // 关闭：原来的顶栏样式，一字不改。
                     LinearGradient(
-                        colors: [Color.black.opacity(0.30), .clear],
+                        colors: [HomeHeaderAppearanceKind.active.hasTransparentPageBackground
+                                    ? Color.black.opacity(0.28) : InkPaper.pageCanvas.opacity(0.92),
+                                 .clear],
                         startPoint: .top, endPoint: .bottom
                     )
-                } else {
-                    Color.clear
                 }
             }
             .allowsHitTesting(false)

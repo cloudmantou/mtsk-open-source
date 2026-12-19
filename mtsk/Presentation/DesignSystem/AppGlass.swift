@@ -45,7 +45,7 @@ enum LiquidGlassSettings {
 }
 
 /// 把"液态玻璃是否生效"注入环境，供不直接支持 @AppStorage 刷新的
-/// ButtonStyle / ShapeStyle 等读取（例如抽屉菜单行底色要随开关变通透）。
+/// ButtonStyle / 文字色等读取（抽屉在开关两种状态下要用不同配色）。
 private struct GlassEnabledKey: EnvironmentKey {
     static let defaultValue = false
 }
@@ -57,39 +57,15 @@ extension EnvironmentValues {
     }
 }
 
-/// 全 App 玻璃质感参数中心。
+/// 给视图加玻璃背景的统一 modifier。
 ///
-/// 过去每个调用点各写各的数值（淡染强度、高光、描边、投影、圆角），
-/// 深浅、厚薄不一致，看起来"不统一、不通透"。现在所有玻璃实现
-/// （原生 / 材质模拟 / 抽屉 / 高光）统一从这里取值——改这一处，全 App 一起变。
-enum GlassSpec {
-    // MARK: 通透度（核心）
-    /// 材质模拟时主色淡染强度。越低越通透（越能透出背后内容），越高越"实"。
-    /// 从 0.32 降到 0.16：玻璃不再糊成一片色块。
-    static let tintOpacity: Double = 0.16
-    /// 抽屉材质模拟（iOS 18/19）时的主题色淡染，压得很淡保持通透。
-    static let drawerTintOpacity: Double = 0.10
-    /// 开关关闭态：材质上残留的极淡主题色，仅用于区分不同主题，务必通透不发黑。
-    static let drawerClosedTintOpacity: Double = 0.06
-
-    // MARK: 高光描边
-    /// 玻璃边缘受光渐变的亮端 / 暗端。
-    static let highlightLeading: Double = 0.72
-    static let highlightTrailing: Double = 0.06
-    /// 描边线宽。
-    static let strokeWidth: CGFloat = 0.8
-
-    // MARK: 投影（越低越轻盈通透）
-    static let shadowOpacity: Double = 0.10
-    static let shadowRadius: CGFloat = 10
-    static let shadowY: CGFloat = 4
-}
-
-/// 给视图加玻璃背景的统一 modifier。所有页面只调 `appGlass`，
-/// 不直接写 `glassEffect`，这样系统版本兜底与开关切换都只改这一处。
+/// 设计原则（本次回归简单）：
+/// - 开启：只加系统自己的玻璃——iOS 26 用 `.glassEffect(.regular)`，
+///   低版本用系统 `.ultraThinMaterial`。不叠任何自定义染色、高光、描边、投影。
+/// - 关闭：`content` 原样返回（或仅在调用点显式给出 fallback 时补回原底色），
+///   界面与没加玻璃功能时完全一致。
 private struct AppGlassShapeModifier<S: InsettableShape>: ViewModifier {
     let shape: S
-    let tint: Color?
     let fallback: Color?
     let interactive: Bool
 
@@ -101,60 +77,22 @@ private struct AppGlassShapeModifier<S: InsettableShape>: ViewModifier {
 
     func body(content: Content) -> some View {
         if enabled {
-            // 原生调用必须与 `#available` 检查在同一个函数体内，
-            // 否则 Swift 不会把可用性上下文传递进子方法。
-            // compiler(>=6.2) 是为了在旧版 Xcode（无 iOS 26 SDK）上也能编译：
-            // 那种构建只用于应急出包，走下面的材质兜底，不含系统原生玻璃。
             #if compiler(>=6.2)
             if #available(iOS 26.0, *) {
-                if let tint {
-                    content.glassEffect(.regular.tint(tint).interactive(interactive), in: shape)
-                } else {
-                    content.glassEffect(.regular.interactive(interactive), in: shape)
-                }
+                // 纯系统原生玻璃：无色、无描边、无阴影，色散/折射全交给系统渲染。
+                content.glassEffect(.regular.interactive(interactive), in: shape)
             } else {
-                simulatedGlass(content)
+                // iOS 18/19：系统超薄材质兜底，同样不带任何自定义装饰。
+                content.background(shape.fill(.ultraThinMaterial))
             }
             #else
-            simulatedGlass(content)
+            content.background(shape.fill(.ultraThinMaterial))
             #endif
-        } else {
-            legacy(content)
-        }
-    }
-    /// iOS 18/19：用超薄材质 + 高光描边 + 柔和投影模拟液态玻璃观感。
-    /// 有主色时在磨砂层上叠一层半透明主色，得到“有色玻璃”。
-    @ViewBuilder
-    private func simulatedGlass(_ content: Content) -> some View {
-        content
-            .background {
-                ZStack {
-                    shape.fill(.ultraThinMaterial)
-                    if let tint {
-                        shape.fill(tint.opacity(GlassSpec.tintOpacity))
-                    }
-                    shape.strokeBorder(
-                        LinearGradient(
-                            colors: [Color.white.opacity(GlassSpec.highlightLeading),
-                                     Color.white.opacity(GlassSpec.highlightTrailing)],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        ),
-                        lineWidth: GlassSpec.strokeWidth
-                    )
-                }
-                .shadow(color: Color.black.opacity(GlassSpec.shadowOpacity),
-                        radius: GlassSpec.shadowRadius, y: GlassSpec.shadowY)
-            }
-    }
-
-    /// 关闭开关或系统版本过低：回到加入玻璃效果之前的兜底样式。
-    @ViewBuilder
-    private func legacy(_ content: Content) -> some View {
-        if let fallback {
+        } else if let fallback {
+            // 关闭：补回调用点原本的底色，和没开玻璃时一致。
             content.background(shape.fill(fallback))
         } else {
-            content.background(shape.fill(.ultraThinMaterial))
+            content
         }
     }
 }
@@ -163,8 +101,8 @@ extension View {
     /// 给视图加上玻璃背景。
     /// - Parameters:
     ///   - shape: 玻璃的形状（胶囊、圆角矩形等）。
-    ///   - tint: 彩色玻璃的主色；为 nil 时是普通玻璃。
-    ///   - fallback: 关闭玻璃效果时使用的填充色；为 nil 时用超薄材质。
+    ///   - tint: 兼容旧调用点而保留；现在玻璃恒为系统透明色，不再染色。
+    ///   - fallback: 关闭玻璃时恢复的原底色；为 nil 时关闭态完全不改变视图。
     ///   - interactive: 按下时是否有系统的光效反馈（iOS 26+ 生效）。
     @ViewBuilder
     func appGlass<S: InsettableShape>(
@@ -175,30 +113,27 @@ extension View {
     ) -> some View {
         modifier(AppGlassShapeModifier(
             shape: shape,
-            tint: tint,
             fallback: fallback,
             interactive: interactive
         ))
     }
 
-    /// 给“已经有自己背景色”的控件叠加一层液态玻璃高光（描边 + 顶部微光 + 柔和投影）。
-    /// 不改变控件原本的尺寸、配色和布局；关闭玻璃效果或系统版本过低时完全无痕。
-    /// 用于全局设计系统组件（分段控件、搜索栏、图标按钮、卡片等）表面的统一质感提升。
+    /// 给"已经有自己背景色"的控件叠加系统材质。
+    /// 开启时用系统超薄材质（iOS 26 原生玻璃），关闭时完全无痕。
+    /// 不再叠加任何手绘描边、高光或投影。
     func glassHighlight<S: InsettableShape>(in shape: S) -> some View {
         modifier(GlassHighlightModifier(shape: shape))
     }
 
-    /// 侧边栏抽屉的液态玻璃背景：与主页面同一套中性玻璃，透出后面的书架内容。
-    /// 开启时用系统原生玻璃（iOS 26）/ 超薄材质（低版本），关闭时用半透明材质兜底——
-    /// 两种状态都是通透的，绝不再出现不透明黑块。
-    /// - Parameter fallbackTint: 关闭玻璃时材质上的极淡主题色染（传主题背景色即可），用于区分主题。
+    /// 侧边栏抽屉的液态玻璃背景。
+    /// - 开启：纯系统透明玻璃，透出后面的书架内容，不带任何底色染色。
+    /// - 关闭：`fallbackTint` 作为不透明底色铺满——即加入玻璃功能之前的原始抽屉。
     func drawerGlassBackground(fallbackTint: Color? = nil) -> some View {
         modifier(DrawerGlassBackgroundModifier(fallbackTint: fallbackTint))
     }
 }
 
 /// 抽屉玻璃背景实现：自读液态玻璃开关，和 Dock/顶栏共用同一套判定。
-/// 无论开关状态，抽屉始终是通透的玻璃/材质——关闭时只是没有系统色散，绝不变黑块。
 private struct DrawerGlassBackgroundModifier: ViewModifier {
     let fallbackTint: Color?
     @AppStorage(LiquidGlassSettings.modeKey) private var modeRaw = LiquidGlassSettings.defaultMode.rawValue
@@ -211,8 +146,7 @@ private struct DrawerGlassBackgroundModifier: ViewModifier {
         if enabled {
             #if compiler(>=6.2)
             if #available(iOS 26.0, *) {
-                // 系统原生中性玻璃：和「列表/精选」、Dock 同一套引擎，透出后面书架内容。
-                // 不 tint、不叠手绘描边，色散/折射完全交给系统渲染。
+                // 纯系统透明玻璃，透出背后书架；不染色、不加手绘高光。
                 content
                     .background {
                         Rectangle()
@@ -221,29 +155,22 @@ private struct DrawerGlassBackgroundModifier: ViewModifier {
                             .ignoresSafeArea()
                     }
             } else {
-                materialDrawer(content, tintOpacity: GlassSpec.drawerTintOpacity)
+                materialDrawer(content)
             }
             #else
-            materialDrawer(content, tintOpacity: GlassSpec.drawerTintOpacity)
+            materialDrawer(content)
             #endif
+        } else if let fallbackTint {
+            // 关闭：回到原主题的不透明抽屉底色，一字不改。
+            content.background(fallbackTint.ignoresSafeArea())
         } else {
-            // 关闭开关：也不做不透明底色，用超薄材质兜底，仅保留极淡主题色区分主题。
-            // 这样抽屉永远通透，不会出现之前那种纯黑板。
-            materialDrawer(content, tintOpacity: GlassSpec.drawerClosedTintOpacity)
+            content
         }
     }
 
-    /// 超薄材质 + 极淡主题色染：iOS 18/19 兜底，以及开关关闭态。无色散能力，但保持通透。
     @ViewBuilder
-    private func materialDrawer(_ content: Content, tintOpacity: Double) -> some View {
-        content
-            .background {
-                ZStack {
-                    Rectangle().fill(.ultraThinMaterial)
-                    if let fallbackTint { Rectangle().fill(fallbackTint.opacity(tintOpacity)) }
-                }
-                .ignoresSafeArea()
-            }
+    private func materialDrawer(_ content: Content) -> some View {
+        content.background(Rectangle().fill(.ultraThinMaterial).ignoresSafeArea())
     }
 }
 
@@ -258,22 +185,31 @@ private struct GlassHighlightModifier<S: InsettableShape>: ViewModifier {
 
     func body(content: Content) -> some View {
         if enabled {
-            content
-                .overlay {
-                    shape.strokeBorder(
-                        LinearGradient(
-                            colors: [Color.white.opacity(GlassSpec.highlightLeading),
-                                     Color.white.opacity(GlassSpec.highlightTrailing)],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        ),
-                        lineWidth: GlassSpec.strokeWidth
-                    )
-                }
-                .shadow(color: Color.black.opacity(GlassSpec.shadowOpacity),
-                        radius: GlassSpec.shadowRadius, y: GlassSpec.shadowY)
+            content.background(shape.fill(.ultraThinMaterial))
         } else {
             content
+        }
+    }
+}
+
+/// 沉浸式顶栏：开启液态玻璃时隐藏导航栏背景、内容延伸到栏下（上滑不被白 bar 截断）；
+/// 关闭时恢复系统原本的导航栏表现，做到"关闭后原样"。
+struct ImmersiveNavigationModifier: ViewModifier {
+    @AppStorage(LiquidGlassSettings.modeKey) private var modeRaw = LiquidGlassSettings.defaultMode.rawValue
+
+    private var enabled: Bool {
+        LiquidGlassSettings.isEnabled(mode: LiquidGlassSettings.mode(fromRaw: modeRaw))
+    }
+
+    func body(content: Content) -> some View {
+        if enabled {
+            if #available(iOS 16.0, *) {
+                content.toolbarBackground(.hidden, for: .navigationBar)
+            } else {
+                content
+            }
+        } else {
+            content.hidesNavigationBarCompat(false)
         }
     }
 }
