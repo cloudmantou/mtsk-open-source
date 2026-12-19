@@ -5,6 +5,13 @@
 >
 > **[下载修改版 IPA](https://github.com/entyr233/HJMY/releases/latest)** · [查看更新记录](https://github.com/entyr233/HJMY/releases) · [问题反馈 / 功能请求](https://github.com/entyr233/HJMY/issues) · [前往官方 App Store 页面](https://apps.apple.com/us/app/%E7%BA%A2%E7%AC%BA%E5%A2%A8%E8%AF%AD/id6768168121)
 
+## 协作开发
+
+第一次参与请先读[协作开发指南](CONTRIBUTING.md)。认领任务后，先查[模块职责与依赖关系](docs/模块职责与依赖关系.md)和[公共组件与服务复用清单](docs/公共组件与服务复用清单.md)，与其他开发者确认共享接口和文件分工。
+
+- [整体架构](docs/App整体架构与开发规范.md) · [原生 UI 与动画](docs/iOS原生UI与动画开发规范.md) · [阅读器模块化](docs/阅读器模块化实施方案.md) · [主题开发](docs/主题架构与开发规范.md)
+- [重构计划](docs/全项目模块化重构计划.md) · [回归验证](docs/测试与回归验证规范.md) · [PR 模板](.github/pull_request_template.md) · [AI 助手规则](AGENTS.md)
+
 ## 修改版主要变化
 
 > 早期部分改进（如书源二维码/链接导入、换源验证、CloudKit 权限保护、首页统计入口等）已合入上游原项目，以下仅列出当前修改版相对上游的新增与定制内容。
