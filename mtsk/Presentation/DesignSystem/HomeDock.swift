@@ -112,14 +112,14 @@ struct HomeDockView: View {
             }
             addButton
         }
-        .padding(.horizontal, 10)
+        // 收缩态只留加号：44 圆钮 + 左右各 7 padding = 58，宽高相等 → 正圆。
+        .padding(.horizontal, shrunk ? 7 : 10)
         .frame(height: shrunk ? 58 : 66)
         // 只裁剪内容：背景（含外投影）放在裁剪之后，柔和投影才不会被胶囊边界裁掉。
         .clipShape(Capsule(style: .continuous))
         .background(HomeDockGlassBackground())
-        // 收缩态只留加号：44 圆钮 + 左右各 10 padding = 64，给 66 避免挤压。
-        // 老大要求：展开/收缩都靠右，不留中间的半截胶囊。
-        .frame(maxWidth: shrunk ? 66 : .infinity, alignment: .trailing)
+        // 老大要求：展开/收缩都靠右，不留中间的半截胶囊；收缩态 58×58 正圆。
+        .frame(maxWidth: shrunk ? 58 : .infinity, alignment: .trailing)
         .animation(AppMotion.navigation(reduceMotion: reduceMotion), value: shrunk)
         .simultaneousGesture(
             DragGesture(minimumDistance: 12)
