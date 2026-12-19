@@ -59,7 +59,7 @@ jobs:
       - name: Archive (unsigned)
         run: |
           xcodebuild -project mtsk.xcodeproj -scheme mtsk \
-            -configuration Release \
+            -configuration SelfSigned \
             -destination 'generic/platform=iOS' \
             -archivePath "$RUNNER_TEMP/mtsk.xcarchive" \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
@@ -141,7 +141,7 @@ jobs:
       - name: Archive (unsigned, no native glass)
         run: |
           xcodebuild -project mtsk.xcodeproj -scheme mtsk \
-            -configuration Release \
+            -configuration SelfSigned \
             -destination 'generic/platform=iOS' \
             -archivePath "$RUNNER_TEMP/mtsk-fallback.xcarchive" \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
