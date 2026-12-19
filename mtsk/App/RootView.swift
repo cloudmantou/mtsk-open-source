@@ -1282,6 +1282,7 @@ struct RootView: View {
                 ) {
                     presentSearch()
                 }
+                discoverHeaderControls
             case .stats:
                 HomeDockHeader(
                     title: String(localized: "home.mode.stats", defaultValue: "统计"),
@@ -1292,6 +1293,58 @@ struct RootView: View {
         }
         .padding(.bottom, 6)
         .frame(maxWidth: .infinity, alignment: .top)
+    }
+
+    /// 新界面发现页的第二行控件：更换书源胶囊 + 登录按钮。
+    /// 和标题一样放在滚动内容顶部随内容滚走，保持沉浸式、不叠固定浮层压住书封。
+    @ViewBuilder
+    private var discoverHeaderControls: some View {
+        HStack(spacing: 8) {
+            Button {
+                discoverViewModel.isSourceSheetPresented = true
+            } label: {
+                HStack(spacing: 6) {
+                    Text(discoverSourceName.replacingOccurrences(of: "🦁", with: ""))
+                        .appFont(size: 15, weight: .semibold)
+                        .foregroundStyle(InkPaper.ink)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 10.5, weight: .bold))
+                        .foregroundStyle(InkPaper.inkSecondary)
+                }
+                .padding(.horizontal, 14)
+                .frame(height: 40)
+                .appGlass(in: Capsule(style: .continuous))
+                .contentShape(Capsule())
+            }
+            .buttonStyle(AppPressableButtonStyle())
+            .accessibilityLabel("当前书源\(discoverSourceName)，切换书源")
+            .accessibilityIdentifier(discoverSourceIdentifier)
+
+            Spacer(minLength: 0)
+
+            DiscoverSourceLoginButton(
+                source: discoverViewModel.selectedSource,
+                container: container,
+                viewModel: discoverViewModel,
+                authCoordinator: container.sourceAuthCoordinator
+            ) { source in
+                HStack(spacing: 5) {
+                    Image(systemName: "person.crop.circle")
+                        .font(.system(size: 15, weight: .semibold))
+                    SourceLoginStatusLabel(source: source, compact: true)
+                        .appFont(size: 15, weight: .semibold)
+                }
+                .foregroundStyle(InkPaper.ink)
+                .padding(.horizontal, 14)
+                .frame(height: 40)
+                .appGlass(in: Capsule(style: .continuous))
+                .contentShape(Capsule())
+            }
+        }
+        .padding(.horizontal, 24)
+        .padding(.top, 10)
     }
 
     @ViewBuilder
