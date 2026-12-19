@@ -78,7 +78,7 @@ struct SourceDetailView: View {
         // 返回按钮、标题布局保持系统行为，只去掉白底。
         .navigationTitle(viewModel.source.source.sourceName)
         .navigationBarTitleDisplayMode(.inline)
-        .toolbarBackground(.hidden, for: .navigationBar)
+        .immersiveNavigationBarCompat()
         .toolbar {
             ToolbarItem(placement: .navigationBarTrailing) {
                 NavigationLink {

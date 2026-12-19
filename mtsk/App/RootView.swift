@@ -616,7 +616,7 @@ struct RootView: View {
                     if initialDestination == .rssSubscriptions {
                         RSSSubscriptionsPage(container: container)
                             .navigationBarTitleDisplayMode(.inline)
-                            .toolbarBackground(.hidden, for: .navigationBar)
+                            .immersiveNavigationBarCompat()
                     } else {
                         MeTabView(
                             viewModel: makeMeViewModel(),
@@ -2916,7 +2916,7 @@ struct RootView: View {
             ReadingStatsPage(
                 viewModel: ReadingStatsViewModel(repository: container.readingStatsRepository)
             )
-            .toolbarBackground(.hidden, for: .navigationBar)
+            .immersiveNavigationBarCompat()
         }
     }
 
