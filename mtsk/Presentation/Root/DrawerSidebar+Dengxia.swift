@@ -30,8 +30,8 @@ extension DrawerSidebar {
             .padding(.bottom, 40)
         }
         .accessibilityIdentifier("drawer.menu.scroll")
-        // 液态玻璃开关开启时抽屉透出玻璃质感，关闭时回到原主题底色。
-        .drawerGlassBackground(fallbackTint: InkPaper.drawerTop)
+        // 抽屉透出液态玻璃质感（玻璃后面是灯下的山水纸底）。
+        .drawerGlassBackground()
         .ignoresSafeArea()
     }
 

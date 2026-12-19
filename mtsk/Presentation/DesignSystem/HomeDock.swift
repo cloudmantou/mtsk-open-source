@@ -21,7 +21,7 @@ enum HomeDockMode: Int, CaseIterable {
     }
 }
 
-/// 全新界面的统一设置与系统能力判定，仿 `LiquidGlassSettings`。
+/// 全新界面的统一设置与系统能力判定。
 enum HomeDockSettings {
     // v2：旧 key(ui.homeDock.mode) 在老版本默认 automatic，覆盖安装的真机上会残留
     // 开启值，导致打磨中的新界面被意外激活并白屏。换新 key 让旧残留彻底失效，
@@ -115,9 +115,9 @@ struct HomeDockView: View {
         // 收缩态只留加号：44 圆钮 + 左右各 7 padding = 58，宽高相等 → 正圆。
         .padding(.horizontal, shrunk ? 7 : 10)
         .frame(height: shrunk ? 58 : 66)
-        // 只裁剪内容：背景（含外投影）放在裁剪之后，柔和投影才不会被胶囊边界裁掉。
+        // 只裁剪内容；玻璃背景（含外投影）用全 App 统一的 appGlass，质感与其它液态玻璃控件一致。
         .clipShape(Capsule(style: .continuous))
-        .background(HomeDockGlassBackground())
+        .appGlass(in: Capsule(style: .continuous))
         // 老大要求：展开/收缩都靠右，不留中间的半截胶囊；收缩态 58×58 正圆。
         .frame(maxWidth: shrunk ? 58 : .infinity, alignment: .trailing)
         .animation(AppMotion.navigation(reduceMotion: reduceMotion), value: shrunk)
@@ -189,11 +189,10 @@ struct HomeDockView: View {
             .frame(maxWidth: .infinity, minHeight: 54)
             .background {
                 if selected {
-                    // 选中态：极淡强调色胶囊 + 纯透明玻璃高光描边（不铺材质、不做模糊），
-                    // 内容仍能从选中胶囊下面隐约透出来。
+                    // 选中态：极淡强调色胶囊 + 全 App 统一液态玻璃（与其它玻璃控件同一套质感）。
                     Capsule(style: .continuous)
                         .fill(HomeDockTokens.accentSoft)
-                        .clearGlass(in: Capsule(style: .continuous), fallback: HomeDockTokens.solidFallback)
+                        .appGlass(in: Capsule(style: .continuous))
                         .padding(.horizontal, 8)
                         .padding(.vertical, 1)
                         .transition(.asymmetric(
@@ -259,33 +258,6 @@ struct DockScrollCollapseModifier: ViewModifier {
     }
 }
 
-// MARK: - 玻璃背景（纯透明，内容直接透出）
-
-/// Dock 底板：纯透明玻璃——不铺任何底色/材质/模糊，只留一圈受光描边 + 柔和投影，
-/// 内容（书封、卡片、文字）直接从 Dock 下面透出来，效果对齐参考 App 的悬浮 Dock。
-private struct HomeDockGlassBackground: View {
-    @AppStorage(LiquidGlassSettings.modeKey) private var modeRaw = LiquidGlassSettings.defaultMode.rawValue
-
-    private var enabled: Bool {
-        LiquidGlassSettings.isEnabled(mode: LiquidGlassSettings.mode(fromRaw: modeRaw))
-    }
-
-    var body: some View {
-        if enabled {
-            // 注意：必须 `.fill(Color.clear)`——未填充的 `Capsule()` 作为 View 会按前景色
-            // （浅色模式黑色）实心渲染，Dock 就会变成一块黑底。清空填充后只剩高光描边 + 投影。
-            Capsule(style: .continuous)
-                .fill(Color.clear)
-                .clearGlass(in: Capsule(style: .continuous))
-        } else {
-            // 关闭玻璃：恢复原来的不透明胶囊底 + 投影。
-            Capsule(style: .continuous)
-                .fill(HomeDockTokens.solidFallback)
-                .shadow(color: .black.opacity(0.12), radius: 8, y: 3)
-        }
-    }
-}
-
 // MARK: - 样式 token
 
 private enum HomeDockTokens {
@@ -294,7 +266,6 @@ private enum HomeDockTokens {
     static let iconIdle = Color.secondary.opacity(0.75)
     static let iconActive = Color.primary
     static let hairline = Color.primary.opacity(0.09)
-    static let solidFallback = Color(uiColor: .secondarySystemBackground)
 }
 
 /// 果冻按压：按压缩放 + 弹簧回弹，跟随系统减弱动态效果设置。
@@ -343,7 +314,7 @@ struct HomeDockHeader: View {
                         .frame(width: 42, height: 42)
                         // 纯系统原生液态玻璃：不叠手绘描边/投影，保留原生色散折射，
                         // 与「列表/精选」system segmented 质感一致。
-                        .appGlass(in: Circle(), fallback: HomeDockTokens.solidFallback)
+                        .appGlass(in: Circle())
                         .contentShape(Circle())
                 }
                 .buttonStyle(HomeDockPressStyle(reduceMotion: reduceMotion))

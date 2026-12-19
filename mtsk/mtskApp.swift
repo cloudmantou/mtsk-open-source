@@ -63,7 +63,6 @@ struct mtskApp: App {
             // 启动冒烟测试要确定性地走到全新书架界面（底部 Dock）那条渲染路径。
             if processInfo.arguments.contains("-ui-test-home-dock") {
                 UserDefaults.standard.set(HomeDockMode.on.rawValue, forKey: HomeDockSettings.modeKey)
-                UserDefaults.standard.set(LiquidGlassMode.on.rawValue, forKey: LiquidGlassSettings.modeKey)
             }
             C15ReadingFlowFixture.applyReaderLayoutOverrides()
         }
@@ -85,7 +84,6 @@ struct mtskApp: App {
             "launch state: os=\(ProcessInfo.processInfo.operatingSystemVersionString)"
             + " homeDockMode=\(UserDefaults.standard.integer(forKey: HomeDockSettings.modeKey))"
             + " homeDockSupported=\(HomeDockSettings.systemSupportsNewUI)"
-            + " glassMode=\(UserDefaults.standard.integer(forKey: LiquidGlassSettings.modeKey))"
             + " skin=\(UserDefaults.standard.string(forKey: "app.skin") ?? "default")",
             category: "launch",
             level: .info

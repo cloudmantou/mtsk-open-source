@@ -270,8 +270,7 @@ struct DiscoverSourcePickerView: View {
             Spacer(minLength: 0)
         }
         .padding(AppSpacing.standard)
-        .appGlass(in: RoundedRectangle(cornerRadius: 22, style: .continuous),
-                  fallback: Color.skin(.sourcePickerCurrentFill))
+        .appGlass(in: RoundedRectangle(cornerRadius: 22, style: .continuous))
         .accessibilityElement(children: .combine)
         .accessibilityLabel("当前书源 \(Self.displayName(source))，轻点定位至列表位置")
     }

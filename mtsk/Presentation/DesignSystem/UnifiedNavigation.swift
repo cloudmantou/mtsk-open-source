@@ -103,10 +103,10 @@ struct UnifiedBackButton: View {
             // 玻璃圆形背景
             .background {
                 if style.hasBackground {
-                    // 统一走 appGlass：iOS 26 原生玻璃、低版本材质兜底、随开关切换，
+                    // 统一走 appGlass：iOS 26 原生玻璃、低版本材质兜底，
                     // 参数全 App 一致（见 GlassSpec），不再各写各的 material。
                     Circle()
-                        .appGlass(in: Circle(), fallback: InkPaper.surface.opacity(0.6))
+                        .appGlass(in: Circle())
                 }
             }
             .contentShape(Rectangle())
@@ -176,10 +176,10 @@ struct UnifiedToolButton: View {
             )
             .background {
                 if style == .glassmorphic {
-                    // 统一走 appGlass：iOS 26 原生玻璃、低版本材质兜底、随开关切换，
+                    // 统一走 appGlass：iOS 26 原生玻璃、低版本材质兜底，
                     // 参数全 App 一致（见 GlassSpec），不再各写各的 material。
                     Circle()
-                        .appGlass(in: Circle(), fallback: InkPaper.surface.opacity(0.6))
+                        .appGlass(in: Circle())
                 }
             }
             .contentShape(Rectangle())
@@ -284,7 +284,7 @@ extension View {
         }
     }
 
-    /// 沉浸式顶栏：跟随液态玻璃开关。
+    /// 沉浸式顶栏：隐藏系统导航栏背景。
     /// 开启：导航栏背景透明，内容延伸到栏下，上滑不被不透明白 bar 截断；
     /// 关闭：恢复系统原本的导航栏表现。
     func immersiveNavigationBarCompat() -> some View {

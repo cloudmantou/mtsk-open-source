@@ -40,11 +40,10 @@ struct ReaderReturnToSpeechCapsule: View {
         .appChromeFont(size: 13, weight: .medium)
         .labelStyle(CompactSpeechLabelStyle())
         .foregroundStyle(.white)
-        // iOS 26：深色调的玻璃（白字在浅色/带图案的页面上也看得清）；低版本是不透明深灰。
+        // iOS 26：深色调的玻璃（白字在浅色/带图案的页面上也看得清）；低版本是材质模拟。
         .appGlass(
             in: Capsule(),
             tint: Color.black.opacity(0.5),
-            fallback: Color(white: 0.16).opacity(0.94),
             interactive: true
         )
         .shadow(color: .black.opacity(0.15), radius: 6, y: 1)

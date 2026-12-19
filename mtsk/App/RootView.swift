@@ -258,17 +258,12 @@ struct RootView: View {
     @State private var homeMode: HomeMode = .bookshelf
     @AppStorage(ReadingStatsHomePreference.key) private var showHomeReadingStats = ReadingStatsHomePreference.defaultValue
 
-    /// 全新书架界面（沉浸顶栏 + 底部 Dock）开关，跟「液态玻璃」同款三态三值。
+    /// 全新书架界面（沉浸顶栏 + 底部 Dock）开关。
     @AppStorage(HomeDockSettings.modeKey) private var homeDockModeRaw = HomeDockSettings.defaultMode.rawValue
-    /// 液态玻璃开关：沉浸顶栏背景跟随它，关闭时精确恢复原来的样式。
-    @AppStorage(LiquidGlassSettings.modeKey) private var glassModeRaw = LiquidGlassSettings.defaultMode.rawValue
     /// 底部 Dock 是否收起成加号胶囊：由三个主页面的滚动方向驱动（上滑收起、下滑展开）。
     @State private var dockShrunk = false
     private var homeDockEnabled: Bool {
         HomeDockSettings.isEnabled(mode: HomeDockSettings.mode(fromRaw: homeDockModeRaw))
-    }
-    private var liquidGlassEnabled: Bool {
-        LiquidGlassSettings.isEnabled(mode: LiquidGlassSettings.mode(fromRaw: glassModeRaw))
     }
 
     /// 三个主页面滚动方向变化：上滑（内容往下看）Dock 收起成加号胶囊，下滑（往回看）展开。
@@ -525,7 +520,8 @@ struct RootView: View {
 
                 ZStack(alignment: .leading) {
                     if AppSkinLayout.active.rootDrawer.isInk {
-                        // 新版：纸色打底；抽屉拉出时书架页后退，露出的地方随进度渐变成抽屉的墨色。
+                        // 新版：纸色打底（灯下为山水底）。抽屉本身是液态玻璃，背后保持浅色纸面，
+                        // 不再随抽屉进度压成墨色（否则玻璃采样到深色底，整块抽屉发黑）。
                         ZStack {
                             if HomeHeaderAppearanceKind.active.usesPaperBackdrop {
                                 // 灯下：山水底铺满整屏（含状态栏和底部指示条），书架和发现页本身透明。
@@ -533,10 +529,6 @@ struct RootView: View {
                             } else {
                                 InkPaper.canvas
                             }
-                            LinearGradient(colors: [InkPaper.drawerTop, InkPaper.drawerBottom],
-                                           startPoint: .top, endPoint: .bottom)
-                                .opacity(homeMode == .bookshelf && menuWidth > 0
-                                    ? min(max(drawerOffset / menuWidth, 0), 1) : 0)
                         }
                         .ignoresSafeArea()
                     } else {
@@ -1062,21 +1054,15 @@ struct RootView: View {
         let counts = shelfCounts
         // 新界面 Dock 常驻，给三个子页面多留底部空间，避免最后一行被胶囊盖住。
         let dockInset: CGFloat = (homeDockEnabled && !isBookshelfEditing) ? 84 : 0
-        // 沉浸式（液态玻璃开启）：三个主页面内容顶到屏幕最上沿，标题栏随内容滚动——
+        // 沉浸式（新界面）：三个主页面内容顶到屏幕最上沿，标题栏随内容滚动——
         // 不再有固定占位/固定标题遮挡内容，滚下去标题自然滚走，回到顶部再出现（参考的沉浸式）。
-        let immersiveHeader = homeDockEnabled && !isBookshelfEditing && liquidGlassEnabled
+        let immersiveHeader = homeDockEnabled && !isBookshelfEditing
         let pageTopInset: CGFloat = immersiveHeader ? currentKeyWindowSafeAreaInsets.top : 0
         let scrollHeader: AnyView? = immersiveHeader ? AnyView(dockHeaderContent(menuWidth: menuWidth)) : nil
         let pageHeight = screenSize.height + bottomSafeAreaInset
         return ZStack(alignment: .topLeading) {
             VStack(spacing: 0) {
-                if homeDockEnabled && !isBookshelfEditing {
-                    if !immersiveHeader {
-                        // 关闭玻璃：保持原来的占位顶栏，界面与加入玻璃前一致。
-                        Spacer(minLength: 0)
-                            .frame(height: 84)
-                    }
-                } else {
+                if !immersiveHeader {
                     homeHeader(menuWidth: menuWidth, screenWidth: screenSize.width)
                     if HomeHeaderAppearanceKind.active.showsHeaderDivider {
                         Divider()
@@ -1246,14 +1232,6 @@ struct RootView: View {
             .offset(x: drawerOffset - menuWidth)
             .accessibilityHidden(homeMode != .bookshelf || drawerOffset < 0.5)
             .allowsHitTesting(homeMode == .bookshelf || drawerOffset > 0)
-
-            // 新界面统一沉浸式顶栏：浮在内容之上，抽屉展开时随之右移，避免压在抽屉上。
-            // 沉浸式（玻璃开启）时顶栏已放进各页滚动内容里随内容滚走，不再叠固定浮层压住内容。
-            if homeDockEnabled, !isBookshelfEditing, !immersiveHeader {
-                dockTopBar(menuWidth: menuWidth)
-                    .offset(x: homeMode == .bookshelf ? drawerOffset : 0)
-                    .allowsHitTesting(drawerOffset < 0.5)
-            }
         }
         .frame(width: screenSize.width, height: pageHeight, alignment: .topLeading)
         .contentShape(Rectangle())
@@ -1285,7 +1263,7 @@ struct RootView: View {
     }
 
     /// 新界面顶栏内容（大标题 + 菜单/搜索按钮），不含背景。
-    /// 沉浸模式下它直接放在三个主页面的滚动内容最上方，随内容一起滚走（参考的悬浮沉浸式）。
+    /// 直接放在三个主页面的滚动内容最上方，随内容一起滚走（参考的悬浮沉浸式），不压内容。
     @ViewBuilder
     private func dockHeaderContent(menuWidth: CGFloat) -> some View {
         VStack(spacing: 0) {
@@ -1314,21 +1292,6 @@ struct RootView: View {
         }
         .padding(.bottom, 6)
         .frame(maxWidth: .infinity, alignment: .top)
-    }
-
-    /// 非沉浸（玻璃关闭）时的固定顶栏：恢复原来的渐变背景 + 顶栏内容，界面与加入玻璃前一致。
-    @ViewBuilder
-    private func dockTopBar(menuWidth: CGFloat) -> some View {
-        dockHeaderContent(menuWidth: menuWidth)
-            .background(
-                LinearGradient(
-                    colors: [HomeHeaderAppearanceKind.active.hasTransparentPageBackground
-                                ? Color.black.opacity(0.28) : InkPaper.pageCanvas.opacity(0.92),
-                             .clear],
-                    startPoint: .top, endPoint: .bottom
-                )
-                .allowsHitTesting(false)
-            )
     }
 
     @ViewBuilder

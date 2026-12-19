@@ -45,13 +45,6 @@ enum DrawerMenuItem: Identifiable, Hashable {
 struct DrawerSidebar: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    @AppStorage(LiquidGlassSettings.modeKey) private var glassModeRaw = LiquidGlassSettings.defaultMode.rawValue
-
-    /// 液态玻璃是否生效——注入环境，让菜单行底色随开关变通透。
-    private var glassEnabled: Bool {
-        LiquidGlassSettings.isEnabled(mode: LiquidGlassSettings.mode(fromRaw: glassModeRaw))
-    }
-
     @AppStorage(AppAnnouncements.lastReadIDKey) var lastReadAnnouncementID = ""
     let isCoverMode: Bool
     let selectedShelf: BookshelfShelfSelection
@@ -81,16 +74,12 @@ struct DrawerSidebar: View {
     }
 
     var body: some View {
-        Group {
-            switch DrawerSidebarAppearanceKind.active {
-            case .classic: classicBody
-            case .ink: inkBody
-            case .dengxia: dengxiaBody
-            case .yelan: yelanBody
-            }
+        switch DrawerSidebarAppearanceKind.active {
+        case .classic: classicBody
+        case .ink: inkBody
+        case .dengxia: dengxiaBody
+        case .yelan: yelanBody
         }
-        // 让菜单行底色读到玻璃开关：开启时行底半透明，玻璃才透得上来。
-        .environment(\.glassEnabled, glassEnabled)
     }
 
     var infoMenuItems: [DrawerMenuItem] { [.settings, .about] }
@@ -163,8 +152,8 @@ struct DrawerSidebar: View {
             }
             .accessibilityIdentifier("drawer.menu.scroll")
         }
-        // 液态玻璃开关开启时，抽屉背景改为玻璃（透出后面书架）；关闭时回到原主题底色。
-        .drawerGlassBackground(fallbackTint: XiangseStyle.drawerBackground)
+        // 整片抽屉是一整块液态玻璃，透出后面书架。
+        .drawerGlassBackground()
         .ignoresSafeArea()
     }
 
@@ -173,14 +162,14 @@ struct DrawerSidebar: View {
             HStack(spacing: AppSpacing.small) {
                 Text(title(for: item))
                     .appFont(size: 18)
-                    // 开启玻璃：透出浅色书架，用语义色自动适配；关闭：恢复原来的白字。
-                    .foregroundStyle(glassEnabled ? Color.primary.opacity(0.92) : Color.white.opacity(0.92))
+                    // 玻璃底上透出浅色书架，用语义色自动适配。
+                    .foregroundStyle(Color.primary.opacity(0.92))
                     .lineLimit(1)
                     .truncationMode(.middle)
                 if isChecked(item) {
                     Image(systemName: "checkmark")
                         .font(.system(size: 16, weight: .medium))
-                        .foregroundStyle(glassEnabled ? Color.primary.opacity(0.92) : Color.white.opacity(0.92))
+                        .foregroundStyle(Color.primary.opacity(0.92))
                 }
                 Spacer(minLength: 0)
                 if item == .announcement, lastReadAnnouncementID != AppAnnouncements.current.id {
@@ -223,17 +212,19 @@ struct DrawerSidebar: View {
                                 inkRow(for: item)
                                 if index < group.count - 1 {
                                     Rectangle()
-                                        .fill(InkPaper.drawerHairline)
+                                        .fill(InkPaper.hairline)
                                         .frame(height: 0.5)
                                         .padding(.leading, AppSpacing.small + 2)
                                 }
                             }
                         }
-                        .background(InkPaper.drawerCard)
+                        // 浅色玻璃上沿用纸墨的「纸面卡片」：半透明白纸底 + 发丝描边，
+                        // 不再用深色墨底（整块抽屉跟随 App 的浅色纸面 + 液态玻璃，和旧版协调）。
+                        .background(InkPaper.surface.opacity(0.55))
                         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
                         .overlay(
                             RoundedRectangle(cornerRadius: 16, style: .continuous)
-                                .stroke(Color.white.opacity(0.05), lineWidth: 0.5)
+                                .stroke(InkPaper.hairline, lineWidth: 0.5)
                         )
                         .padding(.horizontal, AppSpacing.small + 2)
                         // 视差：越靠下的组跟手越慢，拉出时有层次地滑入。
@@ -245,20 +236,8 @@ struct DrawerSidebar: View {
             }
             .accessibilityIdentifier("drawer.menu.scroll")
         }
-        // 中性通透玻璃：与主页面一致，永远透出背后的书架内容。
-        // 关闭玻璃时不走纯色 fallback（fallbackTint: nil），由下面恢复原版的渐变 + 朱砂光晕背景。
-        .drawerGlassBackground(fallbackTint: nil)
-        .background {
-            if !glassEnabled {
-                ZStack {
-                    LinearGradient(colors: [InkPaper.drawerTop, InkPaper.drawerBottom],
-                                   startPoint: .top, endPoint: .bottom)
-                    RadialGradient(colors: [InkPaper.accent.opacity(0.16), .clear],
-                                   center: .topLeading, startRadius: 0, endRadius: 360)
-                }
-                .ignoresSafeArea()
-            }
-        }
+        // 与经典抽屉一致：整片液态玻璃透出后面的浅色书架（灯下透出山水纸底）。
+        .drawerGlassBackground()
         .ignoresSafeArea()
     }
 
@@ -271,9 +250,8 @@ struct DrawerSidebar: View {
             HStack(spacing: AppSpacing.small) {
                 Text(title(for: item))
                     .appFont(size: 18, weight: checked ? .semibold : .regular)
-                    // 开启玻璃：透出浅色书架，用语义色适配；关闭：恢复原来的主题字色。
-                    .foregroundStyle(glassEnabled ? Color.primary.opacity(checked ? 1 : 0.88)
-                                                  : InkPaper.drawerText.opacity(checked ? 1 : 0.88))
+                    // 浅色玻璃底上用墨色文字，跟随深浅色自动适配。
+                    .foregroundStyle(InkPaper.ink.opacity(checked ? 1 : 0.88))
                     .lineLimit(1)
                     .truncationMode(.middle)
                 if checked && isToggle {
@@ -371,16 +349,11 @@ struct DrawerSidebar: View {
     }
 }
 
-/// 抽屉行按下：行底提亮一档（UIKit 深色列表选中态）。
+/// 抽屉行按下：行底微微提亮。整块抽屉是一整片连续玻璃，不铺一行行不透明色块把玻璃盖住。
 private struct DrawerRowButtonStyle: ButtonStyle {
-    @Environment(\.glassEnabled) private var glassEnabled
-
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .background(configuration.isPressed ? Color.white.opacity(0.08) : Color.clear)
-            // 系统原生玻璃开启时行底彻底透明：整块抽屉是一整片连续玻璃，
-            // 不再铺一行行不透明色块把玻璃和色散盖住；关闭时才恢复原主题色。
-            .background(glassEnabled ? Color.clear : XiangseStyle.drawerRow)
+            .background(Color.primary.opacity(configuration.isPressed ? 0.07 : 0))
     }
 }
 
@@ -388,7 +361,7 @@ private struct DrawerRowButtonStyle: ButtonStyle {
 private struct InkDrawerRowButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .background(Color.white.opacity(configuration.isPressed ? 0.09 : 0))
+            .background(Color.primary.opacity(configuration.isPressed ? 0.07 : 0))
             .animation(configuration.isPressed ? nil : .spring(response: 0.3, dampingFraction: 0.85),
                        value: configuration.isPressed)
     }
