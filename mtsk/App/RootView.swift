@@ -262,13 +262,22 @@ struct RootView: View {
     @AppStorage(HomeDockSettings.modeKey) private var homeDockModeRaw = HomeDockSettings.defaultMode.rawValue
     /// 液态玻璃开关：沉浸顶栏背景跟随它，关闭时精确恢复原来的样式。
     @AppStorage(LiquidGlassSettings.modeKey) private var glassModeRaw = LiquidGlassSettings.defaultMode.rawValue
-    /// 屏幕任意触摸/滚动时递增，让收缩的 Dock 自动展开。
-    @State private var dockExpandSignal = 0
+    /// 底部 Dock 是否收起成加号胶囊：由三个主页面的滚动方向驱动（上滑收起、下滑展开）。
+    @State private var dockShrunk = false
     private var homeDockEnabled: Bool {
         HomeDockSettings.isEnabled(mode: HomeDockSettings.mode(fromRaw: homeDockModeRaw))
     }
     private var liquidGlassEnabled: Bool {
         LiquidGlassSettings.isEnabled(mode: LiquidGlassSettings.mode(fromRaw: glassModeRaw))
+    }
+
+    /// 三个主页面滚动方向变化：上滑（内容往下看）Dock 收起成加号胶囊，下滑（往回看）展开。
+    private func handleDockScroll(_ scrollingDown: Bool) {
+        guard homeDockEnabled, !isBookshelfEditing, drawerOffset < 0.5 else { return }
+        guard dockShrunk != scrollingDown else { return }
+        withAnimation(AppMotion.navigation(reduceMotion: reduceMotion)) {
+            dockShrunk = scrollingDown
+        }
     }
 
     private var visibleHomeModes: [HomeMode] {
@@ -1053,15 +1062,19 @@ struct RootView: View {
         let counts = shelfCounts
         // 新界面 Dock 常驻，给三个子页面多留底部空间，避免最后一行被胶囊盖住。
         let dockInset: CGFloat = (homeDockEnabled && !isBookshelfEditing) ? 84 : 0
+        // 沉浸式（液态玻璃开启）：三个主页面内容顶到屏幕最上沿（状态栏 + 透明顶栏下方），
+        // 不再用固定 84pt 占位把内容截在顶栏下面；初始内容靠 topContentInset 让开顶栏。
+        let immersiveHeader = homeDockEnabled && !isBookshelfEditing && liquidGlassEnabled
+        let pageTopInset: CGFloat = immersiveHeader ? currentKeyWindowSafeAreaInsets.top + 84 : 0
         let pageHeight = screenSize.height + bottomSafeAreaInset
         return ZStack(alignment: .topLeading) {
             VStack(spacing: 0) {
                 if homeDockEnabled && !isBookshelfEditing {
-                    // 新界面：顶栏是浮层（见 dockTopBar），这里留出等同高度的空间，
-                    // 让内容从顶栏下方开始、不被遮挡；顶栏背景仍延伸到状态栏保持沉浸。
-                    // 不再给发现/统计页叠加老的 homeHeader，消除重复的分段控件与搜索键。
-                    Spacer(minLength: 0)
-                        .frame(height: 84)
+                    if !immersiveHeader {
+                        // 关闭玻璃：保持原来的占位顶栏，界面与加入玻璃前一致。
+                        Spacer(minLength: 0)
+                            .frame(height: 84)
+                    }
                 } else {
                     homeHeader(menuWidth: menuWidth, screenWidth: screenSize.width)
                     if HomeHeaderAppearanceKind.active.showsHeaderDivider {
@@ -1077,6 +1090,7 @@ struct RootView: View {
                         localLibrary: localBookLibrary,
                         viewportWidth: screenSize.width,
                         bottomSafeAreaInset: bottomSafeAreaInset + dockInset,
+                        topContentInset: pageTopInset,
                         displayMode: bookshelfDisplayMode,
                         selectedShelf: selectedShelf,
                         customGroups: customGroups,
@@ -1088,9 +1102,7 @@ struct RootView: View {
                         onShowPrimaryShelf: {
                             selectedShelfRaw = BookshelfShelfSelection.primary.rawValue
                         },
-                        onUserInteraction: {
-                            if homeDockEnabled { dockExpandSignal += 1 }
-                        },
+                        onUserInteraction: nil,
                         onToast: { appState.showToast($0) },
                         onToggleDisplayMode: {
                             bookshelfDisplayModeRaw = (bookshelfDisplayMode == .cover ? BookshelfDisplayMode.list : .cover).rawValue
@@ -1116,6 +1128,9 @@ struct RootView: View {
                         },
                         onDelete: { item in
                             pendingBookshelfDeletion = item
+                        },
+                        onDockScrollDirection: { scrollingDown in
+                            handleDockScroll(scrollingDown)
                         }
                     )
                     .alert(
@@ -1142,10 +1157,14 @@ struct RootView: View {
                         DiscoverView(
                             viewModel: discoverViewModel,
                             bottomSafeAreaInset: bottomSafeAreaInset + dockInset,
+                            topContentInset: pageTopInset,
                             onManageSources: { navigationCoordinator.present(.siteManager) },
                             onOpenSourceSettings: { navigationCoordinator.present(.sourceDetail(alias: $0)) },
                             onSearch: { query, sourceID in presentSearch(query: query, sourceID: sourceID) },
-                            detailFactory: { makeBookDetailView($0) }
+                            detailFactory: { makeBookDetailView($0) },
+                            onDockScrollDirection: { scrollingDown in
+                                handleDockScroll(scrollingDown)
+                            }
                         )
                     }
 
@@ -1153,7 +1172,11 @@ struct RootView: View {
                         ReadingStatsPage(
                             viewModel: readingStatsViewModel,
                             embedsInHome: true,
-                            bottomSafeAreaInset: bottomSafeAreaInset + dockInset
+                            bottomSafeAreaInset: bottomSafeAreaInset + dockInset,
+                            topContentInset: pageTopInset,
+                            onDockScrollDirection: { scrollingDown in
+                                handleDockScroll(scrollingDown)
+                            }
                         )
                     }
                 }
@@ -1176,12 +1199,15 @@ struct RootView: View {
                         showsStats: showHomeReadingStats,
                         onSearch: { presentSearch() },
                         importActions: homeImportActions,
-                        expandSignal: $dockExpandSignal
+                        shrunk: $dockShrunk
                     )
                     .padding(.horizontal, 16)
                     .padding(.bottom, bottomSafeAreaInset + 6)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
                     .accessibilityIdentifier("home.dock.host")
+                    .onChangeCompat(of: homeMode) { _ in
+                        if dockShrunk { dockShrunk = false }
+                    }
                 }
                 // 水平对齐用 trailing：收缩态 Dock 宽度缩到加号胶囊时，靠到屏幕右侧，
                 // 不再被 frame 默认 center 居中到屏幕中间。展开态仍撑满宽度不受影响。
@@ -1281,18 +1307,13 @@ struct RootView: View {
                 ) {}
             }
         }
-        // 液态玻璃开启：全透明沉浸，内容延伸到状态栏下、标题浮在上面，无白 bar。
+        // 液态玻璃开启：顶栏完全透明，不做任何渐变/底色遮挡——内容从状态栏和透明顶栏下方
+        // 直接穿过，标题与按钮浮在内容之上（真正沉浸；灯下也是浅色山水纸底，不需要暗角）。
         // 液态玻璃关闭：精确恢复原来的渐变顶栏，界面与没加玻璃功能时一致。
         .background(
             Group {
                 if liquidGlassEnabled {
-                    if HomeHeaderAppearanceKind.active.hasTransparentPageBackground {
-                        // 灯下（山水底）标题是白字，保留一点暗角保证可读。
-                        LinearGradient(colors: [Color.black.opacity(0.30), .clear],
-                                       startPoint: .top, endPoint: .bottom)
-                    } else {
-                        Color.clear
-                    }
+                    Color.clear
                 } else {
                     // 关闭：原来的顶栏样式，一字不改。
                     LinearGradient(

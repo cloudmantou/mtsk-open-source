@@ -26,10 +26,14 @@ struct DiscoverView<Detail: View>: View {
     /// 精选缓存代次：下拉刷新、登录面板关闭后加一，让精选 / 分类 / 榜单重新取数。
     @State private var reloadKey = 0
     let bottomSafeAreaInset: CGFloat
+    /// 沉浸式顶部内边距：内容顶到屏幕最上沿后，初始内容靠它让开状态栏 + 透明顶栏。0 = 旧布局。
+    let topContentInset: CGFloat
     let onManageSources: () -> Void
     let onOpenSourceSettings: (String) -> Void
     let onSearch: (String, String?) -> Void
     let detailFactory: (SearchBookItem) -> Detail
+    /// 页面滚动方向回调：true = 手指上滑（Dock 收起），false = 手指下滑（Dock 展开）。
+    let onDockScrollDirection: ((Bool) -> Void)?
 
     private var accent: Color { appearance.accent }
     /// 筛选区超过这么多行才折叠（香色默认全部展开）。
@@ -38,17 +42,21 @@ struct DiscoverView<Detail: View>: View {
     init(
         viewModel: DiscoverViewModel,
         bottomSafeAreaInset: CGFloat,
+        topContentInset: CGFloat = 0,
         onManageSources: @escaping () -> Void,
         onOpenSourceSettings: @escaping (String) -> Void,
         onSearch: @escaping (String, String?) -> Void,
-        detailFactory: @escaping (SearchBookItem) -> Detail
+        detailFactory: @escaping (SearchBookItem) -> Detail,
+        onDockScrollDirection: ((Bool) -> Void)? = nil
     ) {
         self.viewModel = viewModel
         self.bottomSafeAreaInset = bottomSafeAreaInset
+        self.topContentInset = topContentInset
         self.onManageSources = onManageSources
         self.onOpenSourceSettings = onOpenSourceSettings
         self.onSearch = onSearch
         self.detailFactory = detailFactory
+        self.onDockScrollDirection = onDockScrollDirection
     }
 
     var body: some View {
@@ -56,9 +64,14 @@ struct DiscoverView<Detail: View>: View {
             // 图书瀑布流列表与流式分类容器 (可完整原生滑动，绝不锁屏)
             ScrollView {
                 discoverContent
+                    .padding(.top, topContentInset)
                     .padding(.bottom, bottomSafeAreaInset)
             }
-            .ignoresSafeArea(.container, edges: .bottom)
+            .ignoresSafeArea(.container, edges: topContentInset > 0 ? Edge.Set([.top, .bottom]) : Edge.Set.bottom)
+            .hideTopScrollEdgeWhenImmersive(topContentInset > 0)
+            .modifier(DockScrollCollapseModifier { scrollingDown in
+                onDockScrollDirection?(scrollingDown)
+            })
             .accessibilityIdentifier("discover.scroll")
             .scrollViewRefreshable {
                 await viewModel.refreshCurrentSource()

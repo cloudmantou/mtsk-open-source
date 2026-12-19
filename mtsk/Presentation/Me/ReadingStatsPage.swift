@@ -20,6 +20,10 @@ struct ReadingStatsPage: View {
     @StateObject var viewModel: ReadingStatsViewModel
     var embedsInHome: Bool = false
     var bottomSafeAreaInset: CGFloat = 0
+    /// 沉浸式顶部内边距：内容顶到屏幕最上沿后，初始内容靠它让开状态栏 + 透明顶栏。0 = 旧布局。
+    var topContentInset: CGFloat = 0
+    /// 页面滚动方向回调：true = 手指上滑（Dock 收起），false = 手指下滑（Dock 展开）。
+    var onDockScrollDirection: ((Bool) -> Void)? = nil
 
     @State private var selectedDayID: String?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -49,6 +53,13 @@ struct ReadingStatsPage: View {
         )
     }
 
+    /// 统计页需要忽略的安全区：沉浸式（topContentInset > 0）时顶到屏幕最上沿 + 底部；
+    /// 嵌入首页的旧布局只忽略底部。
+    private var statsIgnoredEdges: Edge.Set {
+        if topContentInset > 0 { return Edge.Set([.top, .bottom]) }
+        return embedsInHome ? Edge.Set.bottom : Edge.Set()
+    }
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
@@ -61,10 +72,14 @@ struct ReadingStatsPage: View {
                 timeDistributionCard
             }
             .padding(.horizontal, 18)
-            .padding(.top, embedsInHome ? 14 : 12)
+            .padding(.top, (embedsInHome ? 14 : 12) + topContentInset)
             .padding(.bottom, max(24, bottomSafeAreaInset + 20))
         }
-        .ignoresSafeArea(.container, edges: embedsInHome ? .bottom : [])
+        .ignoresSafeArea(.container, edges: statsIgnoredEdges)
+        .hideTopScrollEdgeWhenImmersive(topContentInset > 0)
+        .modifier(DockScrollCollapseModifier { scrollingDown in
+            onDockScrollDirection?(scrollingDown)
+        })
         .appReadableListWidth()
         .inkScrollBackground()
         .refreshable {

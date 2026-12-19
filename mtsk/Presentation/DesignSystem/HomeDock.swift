@@ -70,7 +70,7 @@ enum HomeDockIcon: String {
 // MARK: - 底部 Dock
 
 /// 底部胶囊操作栏：书架 / 发现 / 统计 + 搜索 + 添加。
-/// 支持久置自动收缩、果冻玻璃质感、胶囊选中态。
+/// 支持滑动收缩（页面上滑收起为加号胶囊、下滑展开）、纯透明玻璃质感、胶囊选中态。
 struct HomeDockView: View {
     @Binding var mode: HomeMode
     /// 是否显示「统计」标签（跟随原设置，"关闭阅读统计"时隐藏，保持功能一致）。
@@ -78,14 +78,10 @@ struct HomeDockView: View {
     let onSearch: () -> Void
     /// 导入动作：展开态的「+」用原生 Menu 展示（带图标、锚定按钮、原生弹出动画）。
     let importActions: HomeImportActions
-    /// 外部交互信号（屏幕任意触摸/滚动时由父层递增），收到即展开，避免只能点小加号展开。
-    @Binding var expandSignal: Int
+    /// 收缩态：由父层按页面滚动方向驱动——内容向上滑（往下看）收起，向下滑（往回看）展开。
+    @Binding var shrunk: Bool
 
-    @State private var shrunk = false
-    @State private var idleWork: DispatchWorkItem?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    private var idleInterval: TimeInterval { 5 }
 
     /// 可切换的页面顺序（滑动选中用），统计关闭时不含统计。
     private var switchableModes: [HomeMode] {
@@ -100,7 +96,7 @@ struct HomeDockView: View {
             mode = switchableModes[target]
             AppHaptics.light()
         }
-        resetIdle()
+        expand()
     }
 
     var body: some View {
@@ -120,19 +116,13 @@ struct HomeDockView: View {
         .frame(height: shrunk ? 58 : 66)
         .background(HomeDockGlassBackground())
         .clipShape(Capsule(style: .continuous))
-        .shadow(color: .black.opacity(0.12), radius: 8, y: 3)
         // 收缩态只留加号：44 圆钮 + 左右各 10 padding = 64，给 66 避免挤压。
         // 老大要求：展开/收缩都靠右，不留中间的半截胶囊。
         .frame(maxWidth: shrunk ? 66 : .infinity, alignment: .trailing)
         .animation(AppMotion.navigation(reduceMotion: reduceMotion), value: shrunk)
-        .onAppear { resetIdle() }
-        .onDisappear { idleWork?.cancel() }
-        // 屏幕任意位置触摸/滚动时父层递增信号，这里展开并重新计时。
-        .onChangeCompat(of: expandSignal) { _ in resetIdle() }
         .simultaneousGesture(
             DragGesture(minimumDistance: 12)
                 .onEnded { value in
-                    resetIdle()
                     // 收缩态只有加号，不参与页面切换。
                     guard !shrunk else { return }
                     let dx = value.translation.width
@@ -184,7 +174,6 @@ struct HomeDockView: View {
         let selected = mode == page
         Button {
             mode = page
-            resetIdle()
         } label: {
             VStack(spacing: 3) {
                 Image(systemName: icon.systemImage)
@@ -199,12 +188,11 @@ struct HomeDockView: View {
             .frame(maxWidth: .infinity, minHeight: 54)
             .background {
                 if selected {
-                    // 选中态：纯系统原生液态玻璃（iOS 26 .glassEffect），不叠任何手绘描边/投影。
-                    // 手绘白边会盖住玻璃边缘的色散折射——这正是 segmented 有彩虹边、这里没有的原因。
-                    // 只留极淡强调色填充帮助辨识选中项，玻璃本色与色散交给系统渲染。
+                    // 选中态：极淡强调色胶囊 + 纯透明玻璃高光描边（不铺材质、不做模糊），
+                    // 内容仍能从选中胶囊下面隐约透出来。
                     Capsule(style: .continuous)
                         .fill(HomeDockTokens.accentSoft)
-                        .appGlass(in: Capsule(style: .continuous), fallback: HomeDockTokens.solidFallback)
+                        .clearGlass(in: Capsule(style: .continuous), fallback: HomeDockTokens.solidFallback)
                         .padding(.horizontal, 8)
                         .padding(.vertical, 1)
                         .transition(.asymmetric(
@@ -227,7 +215,6 @@ struct HomeDockView: View {
     @ViewBuilder
     private func dockAction(_ icon: HomeDockIcon, label: String, action: @escaping () -> Void) -> some View {
         Button {
-            resetIdle()
             action()
         } label: {
             Image(systemName: icon.systemImage)
@@ -243,33 +230,55 @@ struct HomeDockView: View {
     }
 
     private func expand() {
+        guard shrunk else { return }
         withAnimation(AppMotion.navigation(reduceMotion: reduceMotion)) { shrunk = false }
-        resetIdle()
-    }
-
-    private func resetIdle() {
-        idleWork?.cancel()
-        withAnimation(AppMotion.navigation(reduceMotion: reduceMotion)) { shrunk = false }
-        let work = DispatchWorkItem {
-            withAnimation(AppMotion.navigation(reduceMotion: reduceMotion)) { shrunk = true }
-        }
-        idleWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + idleInterval, execute: work)
     }
 }
 
-// MARK: - 玻璃背景（对齐 AppGlass 参数）
+/// 监听页面滚动方向并驱动 Dock 滑动收缩：
+/// - 手指上滑（内容往下看）→ `onChange(true)`，Dock 收起成加号胶囊；
+/// - 手指下滑（往回看）→ `onChange(false)`，Dock 展开。
+/// 用 `simultaneousGesture` 挂在 ScrollView 上，不抢滚动本身的手势。
+struct DockScrollCollapseModifier: ViewModifier {
+    let onChange: (Bool) -> Void
+    @State private var lastDirection = 0
 
-/// Dock 底板：走全局统一的 `appGlass`（iOS 26 原生 glassEffect，低版本材质兜底），
-/// 再叠多层高光/描边/投影，让"果冻玻璃"在深色背景上也明显可见（纯 regular 玻璃在黑底上几乎看不见）。
+    func body(content: Content) -> some View {
+        content.simultaneousGesture(
+            DragGesture(minimumDistance: 10)
+                .onChanged { value in
+                    let dy = value.translation.height
+                    let direction = dy < -28 ? 1 : (dy > 28 ? -1 : 0)
+                    guard direction != 0, direction != lastDirection else { return }
+                    lastDirection = direction
+                    onChange(direction == 1)
+                }
+                .onEnded { _ in lastDirection = 0 }
+        )
+    }
+}
+
+// MARK: - 玻璃背景（纯透明，内容直接透出）
+
+/// Dock 底板：纯透明玻璃——不铺任何底色/材质/模糊，只留一圈受光描边 + 柔和投影，
+/// 内容（书封、卡片、文字）直接从 Dock 下面透出来，效果对齐参考 App 的悬浮 Dock。
 private struct HomeDockGlassBackground: View {
+    @AppStorage(LiquidGlassSettings.modeKey) private var modeRaw = LiquidGlassSettings.defaultMode.rawValue
+
+    private var enabled: Bool {
+        LiquidGlassSettings.isEnabled(mode: LiquidGlassSettings.mode(fromRaw: modeRaw))
+    }
+
     var body: some View {
-        // 纯系统原生液态玻璃：不再叠手绘高光带 / 描边 / 投影。
-        // 那些手绘层压在玻璃边缘，会盖住 iOS 26 原生玻璃的色散折射，
-        // 和「列表/精选」那种系统 segmented 的通透质感不一致。去掉后与系统控件同一套渲染。
-        Capsule(style: .continuous)
-            .appGlass(in: Capsule(style: .continuous),
-                      fallback: HomeDockTokens.solidFallback)
+        if enabled {
+            Capsule(style: .continuous)
+                .clearGlass(in: Capsule(style: .continuous))
+        } else {
+            // 关闭玻璃：恢复原来的不透明胶囊底 + 投影。
+            Capsule(style: .continuous)
+                .fill(HomeDockTokens.solidFallback)
+                .shadow(color: .black.opacity(0.12), radius: 8, y: 3)
+        }
     }
 }
 

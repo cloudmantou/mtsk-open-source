@@ -195,6 +195,28 @@ extension View {
         modifier(GlassHighlightModifier(shape: shape))
     }
 
+    /// 纯透明玻璃：不铺任何底色、材质或模糊，只在形状边缘勾一圈受光高光 + 柔和投影，
+    /// 让内容直接从玻璃下面透出来（悬浮 Dock 用的就是这种效果）。
+    /// - Parameter fallback: 关闭玻璃时恢复的原底色；为 nil 时关闭态完全不改变视图。
+    func clearGlass<S: InsettableShape>(in shape: S, fallback: Color? = nil) -> some View {
+        modifier(ClearGlassModifier(shape: shape, fallback: fallback))
+    }
+
+    /// 沉浸式滚动：iOS 26 起系统会给贴顶滚动的 ScrollView 自动叠一层「滚动边缘效果」
+    /// （顶部渐隐/模糊带），把内容盖住。真正沉浸要内容从状态栏下直接透出来，这里显式关掉。
+    @ViewBuilder
+    func hideTopScrollEdgeWhenImmersive(_ immersive: Bool) -> some View {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            scrollEdgeEffectHidden(immersive, for: .top)
+        } else {
+            self
+        }
+        #else
+        self
+        #endif
+    }
+
     /// 侧边栏抽屉的液态玻璃背景。
     /// - 开启：系统透明玻璃（iOS 26）/ 超薄材质淡染（低版本），透出后面的书架内容。
     /// - 关闭：`fallbackTint` 作为不透明底色铺满——即加入玻璃功能之前的原始抽屉。
@@ -280,6 +302,42 @@ private struct GlassHighlightModifier<S: InsettableShape>: ViewModifier {
                 }
                 .shadow(color: Color.black.opacity(GlassSpec.shadowOpacity),
                         radius: GlassSpec.shadowRadius, y: GlassSpec.shadowY)
+        } else {
+            content
+        }
+    }
+}
+
+/// `clearGlass` 的实现：不铺任何底色/材质/模糊，只在形状边缘勾一圈受光高光 + 柔和投影。
+/// 用于悬浮 Dock 这类需要"内容直接从下面透出来"的纯透明玻璃。
+private struct ClearGlassModifier<S: InsettableShape>: ViewModifier {
+    let shape: S
+    let fallback: Color?
+    @AppStorage(LiquidGlassSettings.modeKey) private var modeRaw = LiquidGlassSettings.defaultMode.rawValue
+
+    private var enabled: Bool {
+        LiquidGlassSettings.isEnabled(mode: LiquidGlassSettings.mode(fromRaw: modeRaw))
+    }
+
+    func body(content: Content) -> some View {
+        if enabled {
+            content
+                .overlay {
+                    shape.strokeBorder(
+                        LinearGradient(
+                            colors: [Color.white.opacity(0.80),
+                                     Color.white.opacity(0.22),
+                                     Color.white.opacity(0.48)],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        ),
+                        lineWidth: 0.9
+                    )
+                    .allowsHitTesting(false)
+                }
+                .shadow(color: Color.black.opacity(0.10), radius: 9, y: 3)
+        } else if let fallback {
+            content.background(shape.fill(fallback))
         } else {
             content
         }
