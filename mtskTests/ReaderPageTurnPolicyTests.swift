@@ -506,8 +506,8 @@ final class ReaderPageTurnPolicyTests: XCTestCase {
             .init(translation: CGPoint(x: -50, y: 0), isVertical: false, currentPage: 2, pageCount: 3, hasPrev: false, hasNext: true, expected: .none, label: "next non-empty cached"),
             .init(translation: CGPoint(x: 50, y: 0), isVertical: false, currentPage: 0, pageCount: 3, hasPrev: true, hasNext: false, expected: .none, label: "prev non-empty cached"),
             .init(translation: CGPoint(x: -50, y: 0), isVertical: false, currentPage: 0, pageCount: 0, hasPrev: false, hasNext: false, expected: .none, label: "empty chapter"),
-            .init(translation: CGPoint(x: .nan, y: 0), isVertical: false, currentPage: 0, pageCount: 1, hasPrev: false, hasNext: false, expected: .none, label: "nan translation"),
-            .init(translation: CGPoint(x: -.infinity, y: 0), isVertical: false, currentPage: 0, pageCount: 1, hasPrev: false, hasNext: false, expected: .none, label: "inf translation"),
+            .init(translation: CGPoint(x: CGFloat.nan, y: 0), isVertical: false, currentPage: 0, pageCount: 1, hasPrev: false, hasNext: false, expected: .none, label: "nan translation"),
+            .init(translation: CGPoint(x: -CGFloat.infinity, y: 0), isVertical: false, currentPage: 0, pageCount: 1, hasPrev: false, hasNext: false, expected: .none, label: "inf translation"),
             // 单页章根据方向只请求一侧
             .init(translation: CGPoint(x: -32, y: 0), isVertical: false, currentPage: 0, pageCount: 1, hasPrev: false, hasNext: false, expected: .nextChapter, label: "single page next"),
             .init(translation: CGPoint(x: 32, y: 0), isVertical: false, currentPage: 0, pageCount: 1, hasPrev: false, hasNext: false, expected: .previousChapter, label: "single page prev"),

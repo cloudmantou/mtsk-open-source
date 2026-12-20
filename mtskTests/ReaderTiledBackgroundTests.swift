@@ -75,7 +75,7 @@ final class ReaderTiledBackgroundTests: XCTestCase {
         let tile = makeTileImage()
         XCTAssertNil(ReaderAppearanceLibrary.makeTiledBackgroundImage(tile: tile, size: .zero, scale: 2, baseColor: .green))
         XCTAssertNil(ReaderAppearanceLibrary.makeTiledBackgroundImage(tile: tile, size: CGSize(width: -10, height: 10), scale: 2, baseColor: .green))
-        XCTAssertNil(ReaderAppearanceLibrary.makeTiledBackgroundImage(tile: tile, size: CGSize(width: 10, height: .nan), scale: 2, baseColor: .green))
+        XCTAssertNil(ReaderAppearanceLibrary.makeTiledBackgroundImage(tile: tile, size: CGSize(width: 10, height: CGFloat.nan), scale: 2, baseColor: .green))
         XCTAssertNil(ReaderAppearanceLibrary.makeTiledBackgroundImage(tile: UIImage(), size: CGSize(width: 20, height: 15), scale: 2, baseColor: .green))
     }
 
