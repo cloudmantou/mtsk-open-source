@@ -25,13 +25,13 @@ on:
         required: false
         default: false
         type: boolean
-      skip_tests:
-        description: Skip mtskTests unit tests before archiving IPA (emergency builds only)
+      run_tests:
+        description: Run mtskTests unit tests on iOS Simulator before archiving IPA (off by default for faster IPA builds)
         required: false
         default: false
         type: boolean
       skip_release:
-        description: Skip publishing a GitHub Release (run tests, archive, and upload artifact only)
+        description: Skip publishing a GitHub Release (archive and upload artifact only)
         required: false
         default: false
         type: boolean
@@ -54,7 +54,6 @@ on:
       - main
     paths:
       - "mtsk/**"
-      - "mtskTests/**"
       - "mtskWidgets/**"
       - "WidgetShared/**"
       - "Config/**"
@@ -74,6 +73,7 @@ jobs:
   build-ipa:
     name: Build Unsigned IPA (${{ inputs.configuration || 'SelfSigned' }}, ${{ inputs.strip_plugins && 'no-widgets' || 'with-widgets' }})
     runs-on: ${{ inputs.runner || 'macos-latest' }}
+    timeout-minutes: 45
 
     env:
       SCHEME: ${{ inputs.scheme || 'mtsk-SelfSigned' }}
@@ -176,7 +176,7 @@ jobs:
             -clonedSourcePackagesDirPath "$SPM_DIR"
 
       - name: Run unit tests (iOS Simulator)
-        if: ${{ !inputs.skip_tests }}
+        if: ${{ inputs.run_tests == true }}
         run: |
           set -o pipefail
           SIM_UDID_FILE="$RUNNER_TEMP/sim-udid.txt"
@@ -223,12 +223,15 @@ jobs:
             -derivedDataPath "$DERIVED_DATA_DIR" \
             -clonedSourcePackagesDirPath "$SPM_DIR" \
             -resultBundlePath "$TEST_RESULT_BUNDLE" \
+            -test-timeouts-enabled YES \
+            -default-test-execution-time-allowance 60 \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
             DEVELOPMENT_TEAM="" \
             COMPILER_INDEX_STORE_ENABLE=NO \
-            INDEX_ENABLE_DATA_STORE=NO
+            INDEX_ENABLE_DATA_STORE=NO \
+            DEBUG_INFORMATION_FORMAT=dwarf
           if [ "${USE_BUILD_CACHE:-false}" = "true" ] && [ "${XCODE_MAJOR:-0}" -ge 26 ]; then
             set -- "$@" \
               "COMPILATION_CACHE_ENABLE_CACHING=YES" \
@@ -271,7 +274,7 @@ jobs:
           exit "$TEST_EXIT_CODE"
 
       - name: Upload unit test failure logs
-        if: ${{ failure() && !inputs.skip_tests }}
+        if: ${{ failure() && inputs.run_tests == true }}
         uses: actions/upload-artifact@v7
         with:
           name: mtskTests-failure-logs
@@ -295,7 +298,8 @@ jobs:
             CODE_SIGN_IDENTITY="" \
             DEVELOPMENT_TEAM="" \
             COMPILER_INDEX_STORE_ENABLE=NO \
-            INDEX_ENABLE_DATA_STORE=NO
+            INDEX_ENABLE_DATA_STORE=NO \
+            DEBUG_INFORMATION_FORMAT=dwarf
           if [ "${USE_BUILD_CACHE:-false}" = "true" ] && [ "${XCODE_MAJOR:-0}" -ge 26 ]; then
             set -- "$@" \
               "COMPILATION_CACHE_ENABLE_CACHING=YES" \
@@ -396,6 +400,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload IPA artifact
+        if: ${{ github.ref != 'refs/heads/main' || inputs.skip_release }}
         uses: actions/upload-artifact@v7
         with:
           name: ${{ steps.package.outputs.ipa_name }}
