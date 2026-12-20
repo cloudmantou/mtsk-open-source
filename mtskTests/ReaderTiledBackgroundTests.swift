@@ -2,6 +2,7 @@ import UIKit
 import XCTest
 @testable import mtsk
 
+@MainActor
 final class ReaderTiledBackgroundTests: XCTestCase {
     private struct Pixel: Equatable {
         let r: UInt8

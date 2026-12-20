@@ -271,13 +271,16 @@ struct ReaderPanelTransitionStateTests {
         #expect(session.sessionID == session1)
         #expect(session.lockedDirection == .left)
         #expect(session.phase == .opening)
-        #expect(session.completeOpen(sessionID: session1, endpoint: .end))
+        let opened1 = session.completeOpen(sessionID: session1, endpoint: .end)
+        #expect(opened1)
         #expect(session.phase == .presented)
 
         // 同一会话内交互和退场始终沿用已锁定方向 `.left`，直到下一次打开才采纳新配置。
-        #expect(session.beginInteractiveDismiss(sessionID: session1))
+        let beganInteractive1 = session.beginInteractiveDismiss(sessionID: session1)
+        #expect(beganInteractive1)
         #expect(session.lockedDirection == .left)
-        #expect(session.cancelInteractiveDismiss(sessionID: session1, endpoint: .start))
+        let cancelledInteractive1 = session.cancelInteractiveDismiss(sessionID: session1, endpoint: .start)
+        #expect(cancelledInteractive1)
         #expect(session.lockedDirection == .left)
 
         let closeToken = state.beginCatalogExit(catalogPanel: "catalog", intent: .returnToCurrent, session: &session)
@@ -306,7 +309,8 @@ struct ReaderPanelTransitionStateTests {
         var session = ReaderCatalogTransitionSession()
 
         let sid = state.openCatalog("catalog", direction: .right, session: &session)
-        #expect(session.completeOpen(sessionID: sid, endpoint: .end))
+        let opened = session.completeOpen(sessionID: sid, endpoint: .end)
+        #expect(opened)
 
         // 快速连点两章或点章后又点返回：只接受第一条有效意图
         let firstToken = state.beginCatalogExit(catalogPanel: "catalog", intent: .selectTarget, session: &session)
@@ -324,7 +328,8 @@ struct ReaderPanelTransitionStateTests {
         #expect(session.activeExitIntent == .selectTarget)
         #expect(session.activeCloseToken == firstToken)
         // 已在退场中不允许再进入交互跟手态
-        #expect(!session.beginInteractiveDismiss(sessionID: sid))
+        let interactiveAfterExit = session.beginInteractiveDismiss(sessionID: sid)
+        #expect(!interactiveAfterExit)
     }
 
     @Test func catalogCompletionRequiresEndEndpointAndCancellationPreservesCatalog() {
@@ -334,13 +339,17 @@ struct ReaderPanelTransitionStateTests {
 
         let sid = state.openCatalog("catalog", direction: .down, session: &session)
         _ = nav.open("catalog", asDetail: false)
-        #expect(session.completeOpen(sessionID: sid, endpoint: .end))
+        let opened = session.completeOpen(sessionID: sid, endpoint: .end)
+        #expect(opened)
 
         // 交互拖一半回拉取消：保持目录挂载与导航状态，不卸载
-        #expect(session.beginInteractiveDismiss(sessionID: sid))
+        let beganInteractive = session.beginInteractiveDismiss(sessionID: sid)
+        #expect(beganInteractive)
         #expect(session.isInteractiveDismissing)
-        #expect(!session.cancelInteractiveDismiss(sessionID: sid, endpoint: .end))
-        #expect(session.cancelInteractiveDismiss(sessionID: sid, endpoint: .start))
+        let rejectedEndCancel = session.cancelInteractiveDismiss(sessionID: sid, endpoint: .end)
+        #expect(!rejectedEndCancel)
+        let cancelledAtStart = session.cancelInteractiveDismiss(sessionID: sid, endpoint: .start)
+        #expect(cancelledAtStart)
         #expect(session.phase == .presented)
         #expect(state.active == "catalog")
         #expect(state.rendered == "catalog")
@@ -349,8 +358,10 @@ struct ReaderPanelTransitionStateTests {
 
         // 进入退出后，终点为 .start 或 .current 绝不卸载目录
         let token = state.beginCatalogExit(catalogPanel: "catalog", intent: .returnToCurrent, session: &session)!
-        #expect(state.completeCatalogExit(sessionID: sid, closeToken: token, endpoint: .start, session: &session, navigation: &nav) == nil)
-        #expect(state.completeCatalogExit(sessionID: sid, closeToken: token, endpoint: .current, session: &session, navigation: &nav) == nil)
+        let startExit = state.completeCatalogExit(sessionID: sid, closeToken: token, endpoint: .start, session: &session, navigation: &nav)
+        let currentExit = state.completeCatalogExit(sessionID: sid, closeToken: token, endpoint: .current, session: &session, navigation: &nav)
+        #expect(startExit == nil)
+        #expect(currentExit == nil)
         #expect(state.rendered == "catalog")
         #expect(nav.path == ["catalog"])
 
@@ -392,30 +403,28 @@ struct ReaderPanelTransitionStateTests {
 
         // 2. 令牌不匹配时也不卸载
         let newCloseToken = state.beginCatalogExit(catalogPanel: "catalog", intent: .selectTarget, session: &session)!
-        #expect(
-            state.completeCatalogExit(
-                sessionID: newSessionID,
-                closeToken: oldCloseToken,
-                endpoint: .end,
-                session: &session,
-                navigation: &nav
-            ) == nil
+        let mismatchedTokenResult = state.completeCatalogExit(
+            sessionID: newSessionID,
+            closeToken: oldCloseToken,
+            endpoint: .end,
+            session: &session,
+            navigation: &nav
         )
+        #expect(mismatchedTokenResult == nil)
         #expect(state.rendered == "catalog")
 
         // 3. 切到其他面板并失效目录会话后，旧目录回调不得影响新面板
         state.applyOpen("settings")
         _ = nav.open("settings", asDetail: false)
         session.invalidate()
-        #expect(
-            state.completeCatalogExit(
-                sessionID: newSessionID,
-                closeToken: newCloseToken,
-                endpoint: .end,
-                session: &session,
-                navigation: &nav
-            ) == nil
+        let invalidatedSessionResult = state.completeCatalogExit(
+            sessionID: newSessionID,
+            closeToken: newCloseToken,
+            endpoint: .end,
+            session: &session,
+            navigation: &nav
         )
+        #expect(invalidatedSessionResult == nil)
         #expect(state.active == "settings")
         #expect(state.rendered == "settings")
         #expect(nav.path == ["settings"])
