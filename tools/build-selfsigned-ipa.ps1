@@ -324,34 +324,70 @@ try {
     $stripFlagPy = if ($StripPlugins) { 'True' } else { 'False' }
     Write-Host "==> Packaging final IPA ($(if ($StripPlugins) { 'without PlugIns' } else { 'with PlugIns' }))..."
     & python -c @"
-import os, zipfile
+import datetime, os, struct, zipfile
 from pathlib import Path
 
 app_root = Path(r'$appPath')
 out_ipa = Path(r'$finalIpaPath')
+tmp_ipa = out_ipa.with_suffix('.ipa.tmp')
 strip_plugins = $stripFlagPy
-exec_names = {'mtsk', 'XcrossXcodeDeps', 'mtskWidgets'}
 
-with zipfile.ZipFile(out_ipa, 'w', compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
+def zip_mtime(p: Path):
+    dt = datetime.datetime.fromtimestamp(p.stat().st_mtime)
+    if dt.year < 1980:
+        return (1980, 1, 1, 0, 0, 0)
+    return (dt.year, dt.month, dt.day, dt.hour, dt.minute, dt.second)
+
+def is_macho(p: Path) -> bool:
+    try:
+        with p.open('rb') as f:
+            head = f.read(4)
+        if len(head) < 4:
+            return False
+        magic = struct.unpack('<I', head)[0]
+        return magic in (0xFEEDFACF, 0xFEEDFACE, 0xCAFEBABE, 0xBEBAFECA)
+    except OSError:
+        return False
+
+def add_dir(zf: zipfile.ZipFile, arcdir: str, dt_tuple):
+    if not arcdir.endswith('/'):
+        arcdir += '/'
+    zi = zipfile.ZipInfo(arcdir, date_time=dt_tuple)
+    zi.create_system = 3
+    zi.compress_type = zipfile.ZIP_STORED
+    zi.external_attr = (0o040755 << 16) | 0x10
+    zf.writestr(zi, b'')
+
+app_dt = zip_mtime(app_root)
+if tmp_ipa.exists():
+    tmp_ipa.unlink()
+
+with zipfile.ZipFile(tmp_ipa, 'w', compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
+    add_dir(zf, 'Payload/', app_dt)
+    add_dir(zf, 'Payload/mtsk.app/', app_dt)
     for path in sorted(app_root.rglob('*')):
-        if path.is_dir():
-            continue
         rel = path.relative_to(app_root)
         if strip_plugins and rel.parts and rel.parts[0] == 'PlugIns':
             continue
         arcname = 'Payload/mtsk.app/' + rel.as_posix()
-        zi = zipfile.ZipInfo(arcname)
+        dt = zip_mtime(path)
+        if path.is_dir():
+            add_dir(zf, arcname + '/', dt)
+            continue
+        zi = zipfile.ZipInfo(arcname, date_time=dt)
         zi.create_system = 3
         zi.compress_type = zipfile.ZIP_DEFLATED
-        is_exec = (path.name in exec_names and path.suffix == '') or path.suffix == '.dylib'
+        is_exec = path.suffix == '.dylib' or (path.suffix == '' and is_macho(path))
         mode = 0o755 if is_exec else 0o644
         zi.external_attr = (0o100000 | mode) << 16
         zf.writestr(zi, path.read_bytes())
 
-with zipfile.ZipFile(out_ipa, 'r') as zf:
+with zipfile.ZipFile(tmp_ipa, 'r') as zf:
     bad = zf.testzip()
     if bad is not None:
         raise RuntimeError(f'Corrupt zip entry: {bad}')
+
+os.replace(tmp_ipa, out_ipa)
 "@
     if ($LASTEXITCODE -ne 0) { throw 'Failed to package final IPA' }
     if (-not $StripPlugins) {

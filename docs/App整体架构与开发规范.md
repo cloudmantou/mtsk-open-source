@@ -67,7 +67,7 @@ App 入口与依赖装配 → 页面、应用用例、具体服务、系统适�
 
 | 已观察到的情况 | 建议处理方式 |
 | --- | --- |
-| [ReaderView](../mtsk/Presentation/Reader/ReaderView.swift) 6,328 行，[LocalBookReaderView](../mtsk/Presentation/LocalBooks/LocalBookReaderView.swift) 3,818 行，两边均组装笔记导出和手势分派 | 先共享导出文档生成，再评估手势与面板，保留各自导航和内容提供方式 |
+| [ReaderView](../mtsk/Presentation/Reader/ReaderView.swift) 与 [LocalBookReaderView](../mtsk/Presentation/LocalBooks/LocalBookReaderView.swift) 共享笔记导出文档生成，分别管理系统导出面板 | 按[阅读器方案](阅读器模块化实施方案.md)评估手势与面板，保留各自导航和内容提供方式 |
 | [ReaderViewModel](../mtsk/Application/ViewModels/ReaderViewModel.swift) 是 [ReaderStore](../mtsk/Application/Stores/ReaderStore.swift) 的类型别名，后者 4,007 行 | 先查看已存在的章节加载、目录和进度协调器，避免再建一层相同状态 |
 | [RootView](../mtsk/App/RootView.swift) 3,553 行，展示层 33 个文件文本出现 `DependencyContainer` | 先收窄叶子控件输入。文本命中只用于排查，不能按命中数强制替换 |
 | [MeViewModel](../mtsk/Application/ViewModels/MeViewModel.swift) 3,042 行，备份代码直接引用展示目录内的偏好和外观类型 | 先明确配置键、验证、迁移与通知归属，再分离数据模型 |
