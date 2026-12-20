@@ -25,13 +25,13 @@ on:
         required: false
         default: false
         type: boolean
-      run_tests:
-        description: Run mtskTests unit tests on iOS Simulator before archiving IPA (off by default for faster IPA builds)
+      skip_tests:
+        description: Skip mtskTests unit tests before archiving IPA (emergency builds only)
         required: false
         default: false
         type: boolean
       skip_release:
-        description: Skip publishing a GitHub Release (archive and upload artifact only)
+        description: Skip publishing a GitHub Release (run tests, archive, and upload artifact only)
         required: false
         default: false
         type: boolean
@@ -54,6 +54,7 @@ on:
       - main
     paths:
       - "mtsk/**"
+      - "mtskTests/**"
       - "mtskWidgets/**"
       - "WidgetShared/**"
       - "Config/**"
@@ -73,7 +74,7 @@ jobs:
   build-ipa:
     name: Build Unsigned IPA (${{ inputs.configuration || 'SelfSigned' }}, ${{ inputs.strip_plugins && 'no-widgets' || 'with-widgets' }})
     runs-on: ${{ inputs.runner || 'macos-latest' }}
-    timeout-minutes: 45
+    timeout-minutes: 50
 
     env:
       SCHEME: ${{ inputs.scheme || 'mtsk-SelfSigned' }}
@@ -176,7 +177,7 @@ jobs:
             -clonedSourcePackagesDirPath "$SPM_DIR"
 
       - name: Run unit tests (iOS Simulator)
-        if: ${{ inputs.run_tests == true }}
+        if: ${{ !inputs.skip_tests }}
         run: |
           set -o pipefail
           SIM_UDID_FILE="$RUNNER_TEMP/sim-udid.txt"
@@ -274,7 +275,7 @@ jobs:
           exit "$TEST_EXIT_CODE"
 
       - name: Upload unit test failure logs
-        if: ${{ failure() && inputs.run_tests == true }}
+        if: ${{ failure() && !inputs.skip_tests }}
         uses: actions/upload-artifact@v7
         with:
           name: mtskTests-failure-logs
