@@ -54,19 +54,16 @@ enum InkReader {
 }
 
 extension View {
-    /// 玻璃底：系统毛玻璃（随明暗）+ 纸色/墨色底 + 一圈极细高光 + 柔和投影。
-    /// 灯下不用毛玻璃：一张几乎不透明的纸，发丝描边，投影很淡。
-    func inkGlass<S: InsettableShape>(_ shape: S, shadow: Bool = true) -> some View {
+    /// 玻璃底：统一走全 App 的 `appGlass`（iOS 26 原生玻璃 / iOS 18–25 超薄材质 / 更低纯色）。
+    /// 灯下保留纸面：固定用不透明纸色底，不铺玻璃。
+    func inkGlass<S: InsettableShape>(_ shape: S) -> some View {
         let appearance = ReaderChromeAppearanceKind.active
-        return background {
-            ZStack {
-                if !appearance.usesOpaquePaperGlass { shape.fill(.ultraThinMaterial) }
-                shape.fill(InkReader.glassTint)
-                shape.strokeBorder(InkChrome.rim, lineWidth: appearance.glassRimWidth)
-            }
-            .shadow(color: .black.opacity(shadow ? appearance.glassShadowOpacity : 0),
-                    radius: appearance.glassShadowRadius, x: 0, y: appearance.glassShadowY)
-        }
+        return appGlass(
+            in: shape,
+            fallback: InkReader.glassTint,
+            opaqueFallback: InkReader.glassTint,
+            forceOpaque: appearance.usesOpaquePaperGlass
+        )
     }
 }
 

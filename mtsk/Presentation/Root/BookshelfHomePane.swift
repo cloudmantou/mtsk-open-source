@@ -1388,7 +1388,7 @@ struct BookshelfHomePane<Detail: View, Reader: View>: View {
             .foregroundStyle(.secondary)
             .padding(.horizontal, AppSpacing.compact)
             .padding(.vertical, 8)
-            .background(.regularMaterial, in: Capsule())
+            .appGlass(in: Capsule())
             .accessibilityElement(children: .combine)
             .accessibilityIdentifier("bookshelf.refresh.progress")
     }

@@ -1250,6 +1250,13 @@ struct RootView: View {
                     .onChangeCompat(of: homeMode) { _ in
                         if dockShrunk { dockShrunk = false }
                     }
+                    .onChangeCompat(of: dockAutoShrink) { enabled in
+                        // 关掉「滚动时自动收缩」时，若当前正缩着，立刻展开。
+                        if !enabled, dockShrunk { dockShrunk = false }
+                    }
+                    .onChangeCompat(of: homeDockEnabled) { enabled in
+                        if !enabled, dockShrunk { dockShrunk = false }
+                    }
                 }
                 .frame(width: screenSize.width, height: pageHeight, alignment: dockFrameAlignment)
                 .animation(AppMotion.navigation(reduceMotion: reduceMotion), value: isBookshelfEditing)

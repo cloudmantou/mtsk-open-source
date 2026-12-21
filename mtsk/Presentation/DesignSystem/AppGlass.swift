@@ -13,13 +13,15 @@ private struct AppGlassModifier<S: Shape>: ViewModifier {
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     let shape: S
     let tint: Color?
+    let tintOpacity: Double
     let fallback: Color?
     let interactive: Bool
     let opaqueFallback: Color?
+    let forceOpaque: Bool
 
     @ViewBuilder
     func body(content: Content) -> some View {
-        if reduceTransparency {
+        if forceOpaque || reduceTransparency {
             opaque(content)
         } else if #available(iOS 26.0, *) {
             nativeGlass(content)
@@ -47,7 +49,7 @@ private struct AppGlassModifier<S: Shape>: ViewModifier {
         content.background {
             ZStack {
                 shape.fill(.ultraThinMaterial)
-                if let tint { shape.fill(tint.opacity(0.16)) }
+                if let tint { shape.fill(tint.opacity(tintOpacity)) }
             }
             .compositingGroup()
         }
@@ -91,27 +93,28 @@ extension View {
     ///   - fallback: 纯色兜底；为 nil 时用系统次级底色。
     ///   - interactive: 按下时有系统的光效反馈（用于可点击的控件）。
     ///   - opaqueFallback: 开启「降低透明度」时使用的不透明实底。
+    ///   - forceOpaque: 固定用不透明底（如灯下主题的纸面），不走玻璃。
+    ///   - tintOpacity: iOS 18–25 兜底时叠在超薄材质上的主色浓度，默认 0.16。
     func appGlass<S: Shape>(
         in shape: S,
         tint: Color? = nil,
         fallback: Color? = nil,
         interactive: Bool = false,
-        opaqueFallback: Color? = nil
+        opaqueFallback: Color? = nil,
+        forceOpaque: Bool = false,
+        tintOpacity: Double = 0.16
     ) -> some View {
         modifier(
             AppGlassModifier(
                 shape: shape,
                 tint: tint,
+                tintOpacity: tintOpacity,
                 fallback: fallback,
                 interactive: interactive,
-                opaqueFallback: opaqueFallback
+                opaqueFallback: opaqueFallback,
+                forceOpaque: forceOpaque
             )
         )
-    }
-
-    /// 兼容旧调用点：玻璃效果已统一收敛到 `appGlass`，这里不再额外叠手绘高光。
-    func glassHighlight<S: InsettableShape>(in shape: S) -> some View {
-        self
     }
 
     /// 沉浸式滚动：iOS 26 起系统会给贴顶滚动的 ScrollView 自动叠一层滚动边缘效果，

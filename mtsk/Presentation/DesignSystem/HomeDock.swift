@@ -409,7 +409,6 @@ private enum HomeDockTokens {
     static var accentSoft: Color { InkPaper.accentSoft }
     static var iconIdle: Color { InkPaper.inkSecondary }
     static var iconActive: Color { InkPaper.ink }
-    static var hairline: Color { InkPaper.hairline }
 }
 
 /// 果冻按压：按下时横向略宽、纵向略矮（像被捏扁），松手用欠阻尼弹簧回弹。

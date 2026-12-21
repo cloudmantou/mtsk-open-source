@@ -390,12 +390,8 @@ enum ReaderChromeAppearanceKind: Equatable {
 
     // MARK: 玻璃底（inkGlass）
 
-    /// 玻璃底不铺系统毛玻璃，是一张几乎不透明的纸（灯下）。
+    /// 玻璃底不铺系统玻璃，是一张几乎不透明的纸（灯下）。
     var usesOpaquePaperGlass: Bool { self == .dengxia }
-    var glassRimWidth: CGFloat { self == .dengxia ? 0.5 : 0.7 }
-    var glassShadowOpacity: Double { self == .dengxia ? 0.07 : 0.14 }
-    var glassShadowRadius: CGFloat { self == .dengxia ? 16 : 20 }
-    var glassShadowY: CGFloat { self == .dengxia ? 6 : 8 }
 
     // MARK: 按压与面板
 

@@ -7,6 +7,17 @@ struct HomeDockSettingsView: View {
     @AppStorage(HomeDockLayout.displayModeKey) private var displayModeRaw = HomeDockDisplayMode.iconAndText.rawValue
     @AppStorage(HomeDockLayout.positionKey) private var positionRaw = HomeDockPosition.center.rawValue
     @AppStorage(HomeDockLayout.autoShrinkKey) private var autoShrink = true
+    /// 预览里的选中页：可点按/滑动试手感，不影响主页。
+    @State private var previewMode: HomeMode = .bookshelf
+
+    /// 预览停靠位置跟随设置（居左 / 居中 / 居右）。
+    private var previewAlignment: Alignment {
+        switch HomeDockPosition(rawValue: positionRaw) ?? .center {
+        case .left: return .leading
+        case .center: return .center
+        case .right: return .trailing
+        }
+    }
 
     private var items: [HomeDockItemID] { HomeDockLayout.decode(orderRaw) }
     private var hiddenItems: [HomeDockItemID] {
@@ -36,23 +47,20 @@ struct HomeDockSettingsView: View {
     var body: some View {
         List {
             Section {
-                HStack {
-                    Spacer(minLength: 0)
-                    HomeDockView(
-                        mode: .constant(.bookshelf),
-                        showsStats: true,
-                        onSearch: {},
-                        importActions: HomeImportActions(
-                            onScanSource: {},
-                            onImportDocument: {},
-                            onWiFiTransfer: {},
-                            onManageSources: {}
-                        ),
-                        shrunk: .constant(false),
-                        availableWidth: 320
-                    )
-                    Spacer(minLength: 0)
-                }
+                HomeDockView(
+                    mode: $previewMode,
+                    showsStats: true,
+                    onSearch: {},
+                    importActions: HomeImportActions(
+                        onScanSource: {},
+                        onImportDocument: {},
+                        onWiFiTransfer: {},
+                        onManageSources: {}
+                    ),
+                    shrunk: .constant(false),
+                    availableWidth: 320
+                )
+                .frame(maxWidth: .infinity, alignment: previewAlignment)
                 .listRowInsets(EdgeInsets(top: 14, leading: 12, bottom: 14, trailing: 12))
                 .listRowBackground(Color.clear)
             } header: {
@@ -119,13 +127,13 @@ struct HomeDockSettingsView: View {
     @ViewBuilder
     private func row(_ item: HomeDockItemID, isShown: Bool) -> some View {
         HStack(spacing: 12) {
-            Image(systemName: item.systemImage)
+            Image(systemName: HomeDockThemeIcons.symbol(for: item))
                 .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(isShown ? Color.accentColor : Color.secondary)
+                .foregroundStyle(isShown ? InkPaper.accent : InkPaper.inkSecondary)
                 .frame(width: 28, height: 28)
                 .background(
                     RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill((isShown ? Color.accentColor : Color.secondary).opacity(0.12))
+                        .fill((isShown ? InkPaper.accent : InkPaper.inkSecondary).opacity(0.12))
                 )
             Text(item.title)
             Spacer(minLength: 8)
@@ -151,7 +159,7 @@ struct HomeDockSettingsView: View {
                 } label: {
                     Image(systemName: "plus.circle.fill")
                         .font(.system(size: 22))
-                        .foregroundStyle(Color.accentColor)
+                        .foregroundStyle(InkPaper.accent)
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("添加\(item.title)")
