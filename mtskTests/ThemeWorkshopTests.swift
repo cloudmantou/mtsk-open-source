@@ -97,6 +97,19 @@ final class ThemeWorkshopTests: XCTestCase {
         XCTAssertTrue(AppTheme.current === active)
     }
 
+    func testThemeGalleryRowActionPartitionHasNoOverlapAndCoversAllActions() {
+        let customSwipe = ThemeGalleryRowActionPartition.trailingSwipeActions(isCustomTheme: true)
+        let customMenu = ThemeGalleryRowActionPartition.menuActions(isCustomTheme: true)
+        XCTAssertEqual(customSwipe, [.delete, .edit, .toggleFavorite])
+        XCTAssertEqual(customMenu, [.duplicateAndEdit, .sharePackage, .exportJSON])
+        XCTAssertTrue(Set(customSwipe).isDisjoint(with: Set(customMenu)))
+        XCTAssertEqual(Set(customSwipe).union(Set(customMenu)), Set(ThemeGalleryRowAction.allCases))
+
+        let builtinSwipe = ThemeGalleryRowActionPartition.trailingSwipeActions(isCustomTheme: false)
+        let builtinMenu = ThemeGalleryRowActionPartition.menuActions(isCustomTheme: false)
+        XCTAssertTrue(builtinSwipe.isEmpty)
+        XCTAssertEqual(builtinMenu, [.duplicateAndEdit, .toggleFavorite, .sharePackage, .exportJSON])
+    }
     func testSameIDReinstallPreservesLocalCatalogDismissDirectionAndManifestStaysLocalOnly() throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let suite = "ThemeWorkshopReinstall.\(UUID().uuidString)"
@@ -210,19 +223,5 @@ final class ThemeWorkshopTests: XCTestCase {
             ThemeWorkshopCatalogDirectionModel.defaultTargetID(draft: customDraft, currentTheme: .classic),
             "author.mist"
         )
-    }
-
-    func testThemeGalleryRowActionPartitionHasNoOverlapAndCoversAllActions() {
-        let customSwipe = ThemeGalleryRowActionPartition.trailingSwipeActions(isCustomTheme: true)
-        let customMenu = ThemeGalleryRowActionPartition.menuActions(isCustomTheme: true)
-        XCTAssertEqual(customSwipe, [.delete, .edit, .toggleFavorite])
-        XCTAssertEqual(customMenu, [.duplicateAndEdit, .sharePackage, .exportJSON])
-        XCTAssertTrue(Set(customSwipe).isDisjoint(with: Set(customMenu)))
-        XCTAssertEqual(Set(customSwipe).union(Set(customMenu)), Set(ThemeGalleryRowAction.allCases))
-
-        let builtinSwipe = ThemeGalleryRowActionPartition.trailingSwipeActions(isCustomTheme: false)
-        let builtinMenu = ThemeGalleryRowActionPartition.menuActions(isCustomTheme: false)
-        XCTAssertTrue(builtinSwipe.isEmpty)
-        XCTAssertEqual(builtinMenu, [.duplicateAndEdit, .toggleFavorite, .sharePackage, .exportJSON])
     }
 }
