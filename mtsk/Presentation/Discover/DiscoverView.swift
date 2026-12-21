@@ -77,9 +77,7 @@ struct DiscoverView: View {
             }
             .ignoresSafeArea(.container, edges: topContentInset > 0 ? Edge.Set([.top, .bottom]) : Edge.Set.bottom)
             .hideTopScrollEdgeWhenImmersive(topContentInset > 0)
-            .modifier(DockScrollCollapseModifier { scrollingDown in
-                onDockScrollDirection?(scrollingDown)
-            })
+            .modifier(DockScrollCollapseModifier(onChange: onDockScrollDirection))
             .accessibilityIdentifier("discover.scroll")
             .scrollViewRefreshable {
                 await viewModel.refreshCurrentSource()

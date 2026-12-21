@@ -380,23 +380,30 @@ struct HomeDockView: View {
 /// 监听页面滚动方向并驱动 Dock 滑动收缩：
 /// - 手指上滑（内容往下看）→ `onChange(true)`，Dock 收起成当前页图标；
 /// - 手指下滑（往回看）→ `onChange(false)`，Dock 展开。
-/// 用 `simultaneousGesture` 挂在 ScrollView 上，不抢滚动本身的手势。
+/// 用 ScrollGeometry 读偏移变化，不挂任何手势，避免和抽屉右滑、列表横滑抢手势。
 struct DockScrollCollapseModifier: ViewModifier {
-    let onChange: (Bool) -> Void
-    @State private var lastDirection = 0
+    let onChange: ((Bool) -> Void)?
 
+    @ViewBuilder
     func body(content: Content) -> some View {
-        content.simultaneousGesture(
-            DragGesture(minimumDistance: 10)
-                .onChanged { value in
-                    let dy = value.translation.height
-                    let direction = dy < -28 ? 1 : (dy > 28 ? -1 : 0)
-                    guard direction != 0, direction != lastDirection else { return }
-                    lastDirection = direction
-                    onChange(direction == 1)
+        if let onChange {
+            if #available(iOS 18.0, *) {
+                content.onScrollGeometryChange(for: CGFloat.self) { geometry in
+                    geometry.contentOffset.y + geometry.contentInsets.top
+                } action: { oldValue, newValue in
+                    let delta = newValue - oldValue
+                    if delta > 1 {
+                        onChange(true)
+                    } else if delta < -1 {
+                        onChange(false)
+                    }
                 }
-                .onEnded { _ in lastDirection = 0 }
-        )
+            } else {
+                content
+            }
+        } else {
+            content
+        }
     }
 }
 

@@ -83,9 +83,7 @@ struct ReadingStatsPage: View {
         }
         .ignoresSafeArea(.container, edges: statsIgnoredEdges)
         .hideTopScrollEdgeWhenImmersive(topContentInset > 0)
-        .modifier(DockScrollCollapseModifier { scrollingDown in
-            onDockScrollDirection?(scrollingDown)
-        })
+        .modifier(DockScrollCollapseModifier(onChange: onDockScrollDirection))
         .appReadableListWidth()
         .inkScrollBackground()
         .refreshable {

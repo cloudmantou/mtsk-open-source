@@ -292,7 +292,7 @@ struct RootView: View {
         }
     }
 
-    /// 三个主页面滚动方向变化：上滑（内容往下看）悬浮导航栏收起成加号胶囊，下滑（往回看）展开。
+    /// 三个主页面滚动方向变化：上滑（内容往下看）悬浮导航栏收起成当前页图标，下滑（往回看）展开。
     private func handleDockScroll(_ scrollingDown: Bool) {
         guard dockAutoShrink else { return }
         guard homeDockEnabled, !isBookshelfEditing, drawerOffset < 0.5 else { return }
@@ -300,6 +300,12 @@ struct RootView: View {
         withAnimation(AppMotion.navigation(reduceMotion: reduceMotion)) {
             dockShrunk = scrollingDown
         }
+    }
+
+    /// 只在悬浮导航栏开启时才把滚动方向回调传给子页面，旧界面不挂任何额外监听。
+    private var dockScrollCallback: ((Bool) -> Void)? {
+        guard homeDockEnabled else { return nil }
+        return { scrollingDown in handleDockScroll(scrollingDown) }
     }
 
     private var visibleHomeModes: [HomeMode] {
@@ -1134,7 +1140,6 @@ struct RootView: View {
                         onShowPrimaryShelf: {
                             selectedShelfRaw = BookshelfShelfSelection.primary.rawValue
                         },
-                        onUserInteraction: nil,
                         onToast: { appState.showToast($0) },
                         onToggleDisplayMode: {
                             bookshelfDisplayModeRaw = (bookshelfDisplayMode == .cover ? BookshelfDisplayMode.list : .cover).rawValue
@@ -1162,9 +1167,7 @@ struct RootView: View {
                         onDelete: { item in
                             pendingBookshelfDeletion = item
                         },
-                        onDockScrollDirection: { scrollingDown in
-                            handleDockScroll(scrollingDown)
-                        },
+                        onDockScrollDirection: dockScrollCallback,
                         scrollHeader: scrollHeader
                     )
                     .alert(
@@ -1196,9 +1199,7 @@ struct RootView: View {
                             onOpenSourceSettings: { navigationCoordinator.present(.sourceDetail(alias: $0)) },
                             onSearch: { query, sourceID in presentSearch(query: query, sourceID: sourceID) },
                             onSelectBook: { discoverDetailBook = $0 },
-                            onDockScrollDirection: { scrollingDown in
-                                handleDockScroll(scrollingDown)
-                            },
+                            onDockScrollDirection: dockScrollCallback,
                             scrollHeader: scrollHeader
                         )
                     }
@@ -1209,9 +1210,7 @@ struct RootView: View {
                             embedsInHome: true,
                             bottomSafeAreaInset: bottomSafeAreaInset + dockInset,
                             topContentInset: pageTopInset,
-                            onDockScrollDirection: { scrollingDown in
-                                handleDockScroll(scrollingDown)
-                            },
+                            onDockScrollDirection: dockScrollCallback,
                             scrollHeader: scrollHeader
                         )
                     }
