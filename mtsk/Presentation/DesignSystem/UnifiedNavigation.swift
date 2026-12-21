@@ -310,4 +310,9 @@ extension View {
             self.navigationBarHidden(hidden)
         }
     }
+
+    /// 沉浸式顶栏：隐藏系统导航栏背景，内容延伸到栏下。
+    func immersiveNavigationBarCompat() -> some View {
+        modifier(ImmersiveNavigationModifier())
+    }
 }
