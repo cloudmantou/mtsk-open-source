@@ -7,7 +7,7 @@
 
 import SwiftUI
 
-struct DiscoverView<Detail: View>: View {
+struct DiscoverView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @EnvironmentObject private var container: DependencyContainer
@@ -31,7 +31,7 @@ struct DiscoverView<Detail: View>: View {
     let onManageSources: () -> Void
     let onOpenSourceSettings: (String) -> Void
     let onSearch: (String, String?) -> Void
-    let detailFactory: (SearchBookItem) -> Detail
+    let onSelectBook: (SearchBookItem) -> Void
     /// 页面滚动方向回调：true = 手指上滑（Dock 收起），false = 手指下滑（Dock 展开）。
     let onDockScrollDirection: ((Bool) -> Void)?
     /// 沉浸式标题栏：放在滚动内容最上方，随内容一起滚走（玻璃开启时由根视图传入）。
@@ -48,7 +48,7 @@ struct DiscoverView<Detail: View>: View {
         onManageSources: @escaping () -> Void,
         onOpenSourceSettings: @escaping (String) -> Void,
         onSearch: @escaping (String, String?) -> Void,
-        detailFactory: @escaping (SearchBookItem) -> Detail,
+        onSelectBook: @escaping (SearchBookItem) -> Void,
         onDockScrollDirection: ((Bool) -> Void)? = nil,
         scrollHeader: AnyView? = nil
     ) {
@@ -58,7 +58,7 @@ struct DiscoverView<Detail: View>: View {
         self.onManageSources = onManageSources
         self.onOpenSourceSettings = onOpenSourceSettings
         self.onSearch = onSearch
-        self.detailFactory = detailFactory
+        self.onSelectBook = onSelectBook
         self.onDockScrollDirection = onDockScrollDirection
         self.scrollHeader = scrollHeader
     }
@@ -146,7 +146,7 @@ struct DiscoverView<Detail: View>: View {
     private var discoverContent: some View {
         VStack(alignment: .leading, spacing: 0) {
             sourceActionBar
-            XBSCommunityEntryBar(alias: viewModel.selectedSource?.alias, detailFactory: detailFactory)
+            XBSCommunityEntryBar(alias: viewModel.selectedSource?.alias, onSelectBook: onSelectBook)
             if let notice = visibleExploreControlNotice {
                 DiscoverSourceNotice(text: notice)
                     .padding(.horizontal, AppSpacing.standard)
@@ -169,7 +169,7 @@ struct DiscoverView<Detail: View>: View {
                 DiscoverCollections(
                     viewModel: viewModel,
                     sourceName: currentSourceName,
-                    detailFactory: detailFactory,
+                    onSelectBook: onSelectBook,
                     reloadKey: viewModel.curatedReloadRevision
                 ) {
                     if placesActionsInlineInCollections {
@@ -246,12 +246,12 @@ struct DiscoverView<Detail: View>: View {
             emptyMessage: emptyFeedMessage,
             isLoadingMore: viewModel.isLoadingMore,
             canLoadMore: viewModel.canLoadMore,
-            detailFactory: detailFactory,
             onLoadMore: { await viewModel.loadMore() },
             onReachEnd: { await viewModel.loadMoreIfNeeded(currentItem: $0) },
             onRetry: { startLoad { await viewModel.retryCurrentEntry() } },
             secondaryActionTitle: String(localized: "尝试其他书源"),
-            onSecondaryAction: { viewModel.isSourceSheetPresented = true }
+            onSecondaryAction: { viewModel.isSourceSheetPresented = true },
+            onSelectBook: onSelectBook
         )
         .id(viewModel.bookListIdentity)
         .padding(.top, AppSpacing.xSmall)

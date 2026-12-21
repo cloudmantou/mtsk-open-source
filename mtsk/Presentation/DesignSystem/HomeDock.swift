@@ -446,7 +446,7 @@ struct HomeDockHeader: View {
             VStack(alignment: .leading, spacing: 4) {
                 if HomeHeaderAppearanceKind.active.usesSerifHomeTitle {
                     Text(title)
-                        .dengxiaSerif(size: 30, bold: true)
+                        .dengxiaTitle(size: 30, bold: true)
                         .foregroundStyle(HomeDockTokens.iconActive)
                 } else {
                     Text(title)

@@ -41,6 +41,8 @@ final class SwipeBackGuard: ObservableObject {
 struct FullScreenBackAction {
     let guardState: SwipeBackGuard
     let fallback: () -> Void
+    /// 详情由独立全屏容器呈现时导航栈只有一个页面，手势改为直接关闭该呈现。
+    var allowsRootPage = false
 }
 
 #if canImport(UIKit)
@@ -432,7 +434,8 @@ struct NavigationBackGesture: UIViewControllerRepresentable {
             // orphan pan recognizer is needed for a wider start region on iOS 26.
             // compiler(>=6.2)：旧版 Xcode 没有这个 API，应急出包时走 body back pan。
             #if compiler(>=6.2)
-            if #available(iOS 26.0, *), let content = navigation.interactiveContentPopGestureRecognizer {
+            if #available(iOS 26.0, *), let content = navigation.interactiveContentPopGestureRecognizer,
+               !dismissesRootPage(in: navigation) {
                 removeBodyBackPan()
                 install(on: content, isContentGesture: true)
             } else {
@@ -476,6 +479,10 @@ struct NavigationBackGesture: UIViewControllerRepresentable {
             if let edge = navigation.interactivePopGestureRecognizer {
                 pan.require(toFail: edge)
             }
+            if #available(iOS 26.0, *), let content = navigation.interactiveContentPopGestureRecognizer,
+               dismissesRootPage(in: navigation) {
+                pan.require(toFail: content)
+            }
             body.addGestureRecognizer(pan)
             bodyBackPan = pan
         }
@@ -489,10 +496,23 @@ struct NavigationBackGesture: UIViewControllerRepresentable {
 
         func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
             guard let pan = bodyBackPan, gestureRecognizer === pan, let body = pan.view,
-                  let navigation = visibleNavigationController, canUseBackGesture(in: navigation) else { return false }
+                  let navigation = visibleNavigationController, allowsBack,
+                  canPerformFullScreenBack(in: navigation) else { return false }
             let initialX = pan.location(in: body).x - pan.translation(in: body).x
             let velocity = pan.velocity(in: body)
             return initialX >= 32 && velocity.x > abs(velocity.y) * 1.5
+        }
+
+        private func dismissesRootPage(in navigation: UINavigationController) -> Bool {
+            fullScreenBack?.allowsRootPage == true && navigation.viewControllers.count == 1
+        }
+
+        private func canPerformFullScreenBack(in navigation: UINavigationController) -> Bool {
+            canUseBackGesture(in: navigation) || (
+                dismissesRootPage(in: navigation) && navigation.transitionCoordinator == nil
+                    && navigation.presentedViewController == nil
+                    && navigation.topViewController?.presentedViewController == nil
+            )
         }
 
         func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
@@ -537,7 +557,7 @@ struct NavigationBackGesture: UIViewControllerRepresentable {
         @objc private func finishBodyBack(_ pan: UIPanGestureRecognizer) {
             trackBackSwipe(pan)
             guard pan.state == .ended, let body = pan.view, let navigation = visibleNavigationController,
-                  canUseBackGesture(in: navigation) else { return }
+                  allowsBack, canPerformFullScreenBack(in: navigation) else { return }
             let translation = pan.translation(in: body)
             guard translation.x >= 64, translation.x > abs(translation.y) * 1.5 else { return }
             fullScreenBack?.fallback()
