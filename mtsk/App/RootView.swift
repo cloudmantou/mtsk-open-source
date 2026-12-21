@@ -1114,11 +1114,6 @@ struct RootView: View {
             VStack(spacing: 0) {
                 if !immersiveHeader {
                     homeHeader(menuWidth: menuWidth, screenWidth: screenSize.width)
-                    if HomeHeaderAppearanceKind.active.showsHeaderDivider {
-                        Divider()
-                            .overlay(Color(.separator))
-                            .inkHairlineIfRefined()
-                    }
                 }
 
                 ZStack {
@@ -3659,7 +3654,7 @@ private struct InkDiscoverTitleFont: ViewModifier {
 /// 新界面发现页控件的底：灯下顶栏按钮不铺玻璃，用浅色纸面胶囊；其余主题用原生玻璃。
 private struct DiscoverHeaderCapsule: ViewModifier {
     func body(content: Content) -> some View {
-        if HomeHeaderAppearanceKind.active.headerStyle == .dengxia {
+        if HomeHeaderAppearanceKind.active == .dengxia {
             content.background(Capsule(style: .continuous).fill(InkPaper.surface.opacity(0.75)))
         } else {
             content.appGlass(in: Capsule(style: .continuous))
