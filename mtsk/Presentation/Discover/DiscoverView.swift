@@ -258,27 +258,43 @@ struct DiscoverView<Detail: View>: View {
         .padding(.bottom, AppSpacing.large)
     }
 
+    /// 新界面（悬浮导航栏）里，顶栏已经放了「换书源胶囊 + 登录按钮」，
+    /// 灯下的书源行再画一遍就是重复入口，这里只保留设置与筛选。
+    private var embedsInDockHeader: Bool { scrollHeader != nil }
+
     @ViewBuilder
     private var sourceActionBar: some View {
         switch appearance {
         case .dengxia:
-            DiscoverDengxiaSourceRow {
-                discoverSourceSwitchTrigger {
-                    DiscoverDengxiaSourceTitleLabel(title: currentSourceName)
-                }
-            } login: {
-                discoverLoginTrigger { source in
-                    DiscoverDengxiaLoginCapsule {
-                        SourceLoginStatusLabel(source: source, compact: true)
+            if embedsInDockHeader {
+                DiscoverDengxiaTrailingActions {
+                    discoverSettingsTrigger {
+                        DiscoverDengxiaSettingsLabel()
+                    }
+                } controls: {
+                    discoverControlsTrigger { _, activeSummary in
+                        DiscoverDengxiaControlsLabel(activeSummary: activeSummary)
                     }
                 }
-            } settings: {
-                discoverSettingsTrigger {
-                    DiscoverDengxiaSettingsLabel()
-                }
-            } controls: {
-                discoverControlsTrigger { _, activeSummary in
-                    DiscoverDengxiaControlsLabel(activeSummary: activeSummary)
+            } else {
+                DiscoverDengxiaSourceRow {
+                    discoverSourceSwitchTrigger {
+                        DiscoverDengxiaSourceTitleLabel(title: currentSourceName)
+                    }
+                } login: {
+                    discoverLoginTrigger { source in
+                        DiscoverDengxiaLoginCapsule {
+                            SourceLoginStatusLabel(source: source, compact: true)
+                        }
+                    }
+                } settings: {
+                    discoverSettingsTrigger {
+                        DiscoverDengxiaSettingsLabel()
+                    }
+                } controls: {
+                    discoverControlsTrigger { _, activeSummary in
+                        DiscoverDengxiaControlsLabel(activeSummary: activeSummary)
+                    }
                 }
             }
         case .classic, .ink, .yelan:

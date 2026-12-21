@@ -375,6 +375,9 @@ enum HomeHeaderAppearanceKind: Equatable {
 
     /// 发现页顶栏书源名用宋体（灯下）。
     var usesSerifDiscoverTitle: Bool { self == .dengxia }
+
+    /// 沉浸式大标题用宋体（灯下）；其余主题用圆体粗字。
+    var usesSerifHomeTitle: Bool { self == .dengxia }
 }
 
 // MARK: - 阅读器外框 readerChrome（PR-T10）

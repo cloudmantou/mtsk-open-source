@@ -48,7 +48,8 @@ struct HomeDockSettingsView: View {
                             onWiFiTransfer: {},
                             onManageSources: {}
                         ),
-                        shrunk: .constant(false)
+                        shrunk: .constant(false),
+                        availableWidth: 320
                     )
                     Spacer(minLength: 0)
                 }
@@ -77,7 +78,7 @@ struct HomeDockSettingsView: View {
             } header: {
                 Text("样式")
             } footer: {
-                Text("图标 + 文字为图标在上、文字在下；仅图标时每项收成 44pt 圆形热区。上滑页面时收起为圆形加号，下滑展开。")
+                Text("图标 + 文字为图标在上、文字在下；仅图标时每项收成 44pt 圆形热区。选中态是与导航栏同圆角的椭圆胶囊，图标与配色跟随当前主题；上滑页面时收起为当前页图标，下滑展开。")
             }
 
             Section {

@@ -1225,7 +1225,8 @@ struct RootView: View {
                         showsStats: showHomeReadingStats,
                         onSearch: { presentSearch() },
                         importActions: homeImportActions,
-                        shrunk: $dockShrunk
+                        shrunk: $dockShrunk,
+                        availableWidth: screenSize.width - 32
                     )
                     .padding(.horizontal, 16)
                     .padding(.bottom, bottomSafeAreaInset + 6)
@@ -1339,7 +1340,7 @@ struct RootView: View {
             } label: {
                 HStack(spacing: 6) {
                     Text(discoverSourceName.replacingOccurrences(of: "🦁", with: ""))
-                        .appFont(size: 15, weight: .semibold)
+                        .modifier(InkDiscoverTitleFont())
                         .foregroundStyle(InkPaper.ink)
                         .lineLimit(1)
                         .truncationMode(.tail)
@@ -1349,7 +1350,7 @@ struct RootView: View {
                 }
                 .padding(.horizontal, 14)
                 .frame(height: 40)
-                .appGlass(in: Capsule(style: .continuous))
+                .modifier(DiscoverHeaderCapsule())
                 .contentShape(Capsule())
             }
             .buttonStyle(AppPressableButtonStyle())
@@ -1373,7 +1374,7 @@ struct RootView: View {
                 .foregroundStyle(InkPaper.ink)
                 .padding(.horizontal, 14)
                 .frame(height: 40)
-                .appGlass(in: Capsule(style: .continuous))
+                .modifier(DiscoverHeaderCapsule())
                 .contentShape(Capsule())
             }
         }
@@ -3687,6 +3688,17 @@ private struct InkDiscoverTitleFont: ViewModifier {
             content.dengxiaSerif(size: 17, bold: true)
         } else {
             content.appFont(size: 15.5, weight: .semibold)
+        }
+    }
+}
+
+/// 新界面发现页控件的底：灯下顶栏按钮不铺玻璃，用浅色纸面胶囊；其余主题用原生玻璃。
+private struct DiscoverHeaderCapsule: ViewModifier {
+    func body(content: Content) -> some View {
+        if HomeHeaderAppearanceKind.active.headerStyle == .dengxia {
+            content.background(Capsule(style: .continuous).fill(InkPaper.surface.opacity(0.75)))
+        } else {
+            content.appGlass(in: Capsule(style: .continuous))
         }
     }
 }
