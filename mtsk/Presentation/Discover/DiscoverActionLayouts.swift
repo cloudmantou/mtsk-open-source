@@ -105,9 +105,6 @@ struct DiscoverDengxiaSourceTitleLabel: View {
                 .dengxiaSerif(size: 22, bold: true)
                 .foregroundStyle(InkPaper.ink)
                 .lineLimit(1)
-            Image(systemName: "chevron.down")
-                .font(.system(size: 11, weight: .bold))
-                .foregroundStyle(InkPaper.inkTertiary)
         }
         .frame(minHeight: 44)
         .contentShape(Rectangle())

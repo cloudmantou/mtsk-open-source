@@ -1344,9 +1344,6 @@ struct RootView: View {
                         .foregroundStyle(InkPaper.ink)
                         .lineLimit(1)
                         .truncationMode(.tail)
-                    Image(systemName: "chevron.down")
-                        .font(.system(size: 10.5, weight: .bold))
-                        .foregroundStyle(InkPaper.inkSecondary)
                 }
                 .padding(.horizontal, 14)
                 .frame(height: 40)
@@ -1477,9 +1474,6 @@ struct RootView: View {
                         .foregroundStyle(InkPaper.ink)
                         .lineLimit(1)
                         .truncationMode(.tail)
-                    Image(systemName: "chevron.down")
-                        .font(.system(size: 10.5, weight: .bold))
-                        .foregroundStyle(InkPaper.inkSecondary)
                 }
                 .padding(.horizontal, 14)
                 .frame(height: 36)
