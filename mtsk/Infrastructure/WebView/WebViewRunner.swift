@@ -9,6 +9,9 @@ import Foundation
 #if canImport(WebKit)
 import WebKit
 #endif
+#if canImport(UIKit)
+import UIKit
+#endif
 
 enum BackstageWebViewMode: Equatable, Sendable {
     case html
@@ -190,6 +193,22 @@ final class WebViewRunner: NSObject {
         self.dataStores = dataStores ?? .shared
     }
 
+
+    /// 把后台 WebView 以真实尺寸隐藏挂到 key window；无窗口时保持原行为。
+    private func attachToKeyWindowIfNeeded(_ webView: WKWebView) {
+        #if canImport(UIKit)
+        guard webView.superview == nil else { return }
+        let windows = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .flatMap { $0.windows }
+        guard let window = windows.first(where: { $0.isKeyWindow }) ?? windows.first else { return }
+        webView.frame = window.bounds
+        webView.alpha = 0
+        webView.isUserInteractionEnabled = false
+        window.addSubview(webView)
+        #endif
+    }
+
     /// 把调用方的任务取消递进 WKWebView。
     ///
     /// `NavigationDelegate` 的几个续体都是裸的 `withCheckedThrowingContinuation`，
@@ -258,6 +277,11 @@ final class WebViewRunner: NSObject {
         let webView = poolKey.map { dataStores.pool.acquire(key: $0, configuration: configuration) }
             ?? WKWebView(frame: .zero, configuration: configuration)
         recordDiagnostic(.webViewReady, requestID: diagnosticRequestID, mode: mode)
+        // 部分站点（如 miwumh.com 章节页）对零尺寸、未挂窗口的后台 WebView
+        // 单独触发人机验证，只返回验证页；同一地址在可见浏览器（真窗口、
+        // 真尺寸）可正常加载。加载期间把后台 WebView 以真实尺寸隐藏挂到
+        // 当前窗口，消除零尺寸/未挂窗口特征，结束即摘除。
+        attachToKeyWindowIfNeeded(webView)
         webView.customUserAgent = request.headers["User-Agent"]
             ?? defaultUserAgent(for: targetURL)
         webView.navigationDelegate = delegate
@@ -295,6 +319,7 @@ final class WebViewRunner: NSObject {
         defer {
             cancellation.disarm()
             timeoutTask.cancel()
+            webView.removeFromSuperview()
             if let poolKey {
                 dataStores.pool.release(webView, key: poolKey)
             } else {
