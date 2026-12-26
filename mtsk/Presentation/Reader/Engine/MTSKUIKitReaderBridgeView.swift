@@ -260,7 +260,6 @@ struct MTSKUIKitReaderBridgeView: UIViewControllerRepresentable {
     func makeUIViewController(context: Context) -> MTSKReaderEngineHostViewController {
         let host = MTSKReaderEngineHostViewController()
         host.slideLoad = slideLoad
-        host.chapterWindow = chapterWindow
         host.delegate = context.coordinator
         context.coordinator.awaitingInitialPageReport = true
         configureHost(host)
@@ -304,7 +303,6 @@ struct MTSKUIKitReaderBridgeView: UIViewControllerRepresentable {
 
     func updateUIViewController(_ host: MTSKReaderEngineHostViewController, context: Context) {
         host.slideLoad = slideLoad
-        host.chapterWindow = chapterWindow
         let pageRequestChanged = context.coordinator.requestedPage != currentPage
         context.coordinator.requestedPage = currentPage
         context.coordinator.parent = self
@@ -491,6 +489,7 @@ struct MTSKUIKitReaderBridgeView: UIViewControllerRepresentable {
     }
 
     private func configureHost(_ host: MTSKReaderEngineHostViewController) {
+        host.chapterWindow = chapterWindow
         host.autoReadNavigation = autoReadNavigation
         autoReadNavigation?.session.attach(host)
         host.defersAdjacentPagination = defersAdjacentPagination
