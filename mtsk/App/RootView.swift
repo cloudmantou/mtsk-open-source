@@ -454,7 +454,17 @@ struct RootView: View {
             wrappedValue: ReadingStatsViewModel(repository: container.readingStatsRepository)
         )
         _recommendationViewModel = StateObject(
-            wrappedValue: RecommendationFeedViewModel(container: container)
+            wrappedValue: RecommendationFeedViewModel(
+                searchBooksUseCase: container.searchBooksUseCase,
+                fetchBookDetailUseCase: container.fetchBookDetailUseCase,
+                fetchSearchHistoryUseCase: container.fetchSearchHistoryUseCase,
+                readingStatsRepository: container.readingStatsRepository,
+                logger: container.logger,
+                sourceRepository: container.sourceRepository,
+                fetchChapterListUseCase: container.fetchChapterListUseCase,
+                progressRepository: container.progressRepository,
+                localBookLibrary: container.localBookLibrary
+            )
         )
         _homeMeViewModel = StateObject(
             wrappedValue: Self.makeMeViewModel(container: container)

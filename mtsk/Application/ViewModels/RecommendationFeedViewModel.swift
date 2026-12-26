@@ -115,18 +115,29 @@ final class RecommendationFeedViewModel: ObservableObject {
     private var runID = 0
     private var activeTask: Task<Void, Never>?
 
-    init(container: DependencyContainer) {
-        self.searchBooksUseCase = container.searchBooksUseCase
-        self.fetchBookDetailUseCase = container.fetchBookDetailUseCase
-        self.fetchSearchHistoryUseCase = container.fetchSearchHistoryUseCase
-        self.readingStatsRepository = container.readingStatsRepository
-        self.logger = container.logger
-        self.sourceRepository = container.sourceRepository
-        self.fetchChapterListUseCase = container.fetchChapterListUseCase
+    /// 由装配层显式注入所需依赖，避免 ViewModel 直接依赖整个 DependencyContainer（M02 模块边界）。
+    init(
+        searchBooksUseCase: SearchBooksUseCase,
+        fetchBookDetailUseCase: FetchBookDetailUseCase,
+        fetchSearchHistoryUseCase: FetchSearchHistoryUseCase,
+        readingStatsRepository: any ReadingStatsRepositoryProtocol,
+        logger: AppLogger,
+        sourceRepository: SourceRepositoryProtocol,
+        fetchChapterListUseCase: FetchChapterListUseCase,
+        progressRepository: ReadingHistoryRepositoryProtocol,
+        localBookLibrary: LocalBookLibrary
+    ) {
+        self.searchBooksUseCase = searchBooksUseCase
+        self.fetchBookDetailUseCase = fetchBookDetailUseCase
+        self.fetchSearchHistoryUseCase = fetchSearchHistoryUseCase
+        self.readingStatsRepository = readingStatsRepository
+        self.logger = logger
+        self.sourceRepository = sourceRepository
+        self.fetchChapterListUseCase = fetchChapterListUseCase
         self.historyViewModel = ReadingHistoryViewModel(
-            progressRepository: container.progressRepository,
-            sourceRepository: container.sourceRepository,
-            localBookLibrary: container.localBookLibrary
+            progressRepository: progressRepository,
+            sourceRepository: sourceRepository,
+            localBookLibrary: localBookLibrary
         )
     }
 
