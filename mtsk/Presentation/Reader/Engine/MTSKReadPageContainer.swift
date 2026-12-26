@@ -207,6 +207,25 @@ public final class MTSKReadPageContainer: UIPageViewController, UIPageViewContro
     public var isChromeVisible: Bool = false
 
     // 相邻章节预排版缓存 (1:1 复刻香色闺阁 dicContents: [chapterIndex: [MTSKPageViewModel]])
+    var chapterWindow: ((Int) -> ReaderChapterWindow)?
+
+    private func neighborIndex(from center: Int, direction: ReaderChapterDirection) -> Int? {
+        guard let window = chapterWindow?(center) else {
+            // 独立分页容器只接收调用方提供的邻章页。
+            return direction == .previous
+                ? adjacentChapterPageModels.keys.filter { $0 < center }.max()
+                : adjacentChapterPageModels.keys.filter { $0 > center }.min()
+        }
+        let neighbor = direction == .previous ? window.previous : window.next
+        guard let index = neighbor.index else { return nil }
+        if let page = adjacentChapterPageModels[index]?.first, !neighbor.matches(index, id: page.chapterID) { return nil }
+        return index
+    }
+
+    private func neighborPages(_ direction: ReaderChapterDirection) -> [MTSKPageViewModel]? {
+        neighborIndex(from: currentChapterIndex, direction: direction).flatMap { adjacentChapterPageModels[$0] }
+    }
+
     public private(set) var adjacentChapterPageModels: [Int: [MTSKPageViewModel]] = [:]
 
     // 控制器对象池：避免翻页过程中的内存频繁分配与释放
@@ -636,8 +655,8 @@ public final class MTSKReadPageContainer: UIPageViewController, UIPageViewContro
             return ReaderPageTurnPolicy.shouldBeginBoundaryPan(
                 currentPage: currentPageIndex,
                 pageCount: currentChapterPageModels.count,
-                hasPreviousAdjacentEntry: adjacentChapterPageModels[currentChapterIndex - 1] != nil,
-                hasNextAdjacentEntry: adjacentChapterPageModels[currentChapterIndex + 1] != nil
+                hasPreviousAdjacentEntry: neighborPages(.previous) != nil,
+                hasNextAdjacentEntry: neighborPages(.next) != nil
             )
         }
         if gestureRecognizer == pageTurnPanGesture {
@@ -689,8 +708,8 @@ public final class MTSKReadPageContainer: UIPageViewController, UIPageViewContro
             isVerticalPaging: turnPageType == 2,
             currentPage: currentPageIndex,
             pageCount: currentChapterPageModels.count,
-            hasPreviousChapterPages: adjacentChapterPageModels[currentChapterIndex - 1]?.isEmpty == false,
-            hasNextChapterPages: adjacentChapterPageModels[currentChapterIndex + 1]?.isEmpty == false
+            hasPreviousChapterPages: neighborPages(.previous)?.isEmpty == false,
+            hasNextChapterPages: neighborPages(.next)?.isEmpty == false
         )
         switch request {
         case .nextChapter:
@@ -769,7 +788,7 @@ public final class MTSKReadPageContainer: UIPageViewController, UIPageViewContro
         let previous = adjacentChapterPageModels
         self.adjacentChapterPageModels = pagesByChapter
         let boundaryChanged = [-1, 1].contains { direction in
-            let index = currentChapterIndex + direction
+            guard let index = neighborIndex(from: currentChapterIndex, direction: direction < 0 ? .previous : .next) else { return false }
             let atBoundary = direction < 0 ? currentPageIndex == 0
                 : currentPageIndex == currentChapterPageModels.count - 1
             return atBoundary && (previous[index]?.isEmpty != false) != (pagesByChapter[index]?.isEmpty != false)
@@ -823,7 +842,11 @@ public final class MTSKReadPageContainer: UIPageViewController, UIPageViewContro
         self.currentChapterIndex = chapterIndex
         let targetIndex = max(0, min(initialPageIndex, max(0, models.count - 1)))
         self.currentPageIndex = targetIndex
-        self.adjacentChapterPageModels = self.adjacentChapterPageModels.filter { abs($0.key - chapterIndex) <= 1 }
+        if let window = chapterWindow?(chapterIndex) {
+            adjacentChapterPageModels = adjacentChapterPageModels.filter { index, pages in
+                window.matchesNeighbor(index, id: pages.first?.chapterID ?? "")
+            }
+        }
 
         // 适时回收未挂载的过量缓存实例，保持内存轻量
         if idlePageVCPool.count > 6 {
@@ -907,9 +930,11 @@ public final class MTSKReadPageContainer: UIPageViewController, UIPageViewContro
         var chapter = currentChapterIndex
         var index = currentPageIndex + step
         if index < 0 || index >= currentChapterPageModels.count {
-            chapter += step
-            index = step > 0 ? 0 : pageCount(inChapter: chapter) - 1
-            if model(at: index, inChapter: chapter) == nil {
+            if let target = neighborIndex(from: chapter, direction: step > 0 ? .next : .previous) {
+                chapter = target
+                index = step > 0 ? 0 : pageCount(inChapter: target) - 1
+            }
+            if chapter == currentChapterIndex || model(at: index, inChapter: chapter) == nil {
                 // 跨章本身占一步。等该请求加载成功且边界页确实落定再扣除。
                 slideLoad.pending = .init(source: currentChapterIndex, turns: slideTarget)
                 slideTarget = .init()
@@ -1069,13 +1094,13 @@ public final class MTSKReadPageContainer: UIPageViewController, UIPageViewContro
             // 时只发起跨章请求（章节加载落地与否容器不可知），不留剩余步数，
             // 避免最后一章停留板上时队列永远悬挂。
             if delta > 0 {
-                if adjacentChapterPageModels[currentChapterIndex + 1]?.isEmpty == false {
+                if neighborPages(.next)?.isEmpty == false {
                     pendingRelativeDelta = remainder
                     pendingRelativeAnimated = animated
                 }
                 gotoNextPage(animated: animated)
             } else {
-                if adjacentChapterPageModels[currentChapterIndex - 1]?.isEmpty == false {
+                if neighborPages(.previous)?.isEmpty == false {
                     pendingRelativeDelta = remainder
                     pendingRelativeAnimated = animated
                 }
@@ -1306,7 +1331,7 @@ public final class MTSKReadPageContainer: UIPageViewController, UIPageViewContro
         }
         if currentPageIndex > 0 {
             gotoPage(at: currentPageIndex - 1, animated: resolvedAnimation)
-        } else if let prevPages = adjacentChapterPageModels[currentChapterIndex - 1], !prevPages.isEmpty {
+        } else if let prevPages = neighborPages(.previous), !prevPages.isEmpty {
             let targetModel = prevPages[prevPages.count - 1]
             let pageVC = dequeueIdlePageVC()
             configurePageVC(pageVC, with: targetModel)
@@ -1322,7 +1347,7 @@ public final class MTSKReadPageContainer: UIPageViewController, UIPageViewContro
 
     func hasPreparedAutomaticPage(nextChapterIndex: Int?) -> Bool {
         currentPageIndex < currentChapterPageModels.count - 1
-            || (nextChapterIndex == currentChapterIndex + 1 && adjacentChapterPageModels[currentChapterIndex + 1]?.isEmpty == false)
+            || (nextChapterIndex == neighborIndex(from: currentChapterIndex, direction: .next) && neighborPages(.next)?.isEmpty == false)
     }
 
     public func gotoNextPage(animated: Bool? = nil) {
@@ -1334,7 +1359,7 @@ public final class MTSKReadPageContainer: UIPageViewController, UIPageViewContro
         }
         if currentPageIndex < currentChapterPageModels.count - 1 {
             gotoPage(at: currentPageIndex + 1, animated: resolvedAnimation)
-        } else if let nextPages = adjacentChapterPageModels[currentChapterIndex + 1], !nextPages.isEmpty {
+        } else if let nextPages = neighborPages(.next), !nextPages.isEmpty {
             let targetModel = nextPages[0]
             let pageVC = dequeueIdlePageVC()
             configurePageVC(pageVC, with: targetModel)
@@ -1599,7 +1624,8 @@ public final class MTSKReadPageContainer: UIPageViewController, UIPageViewContro
                     prevChap = currentChap
                     prevIdx = currentIdx - 1
                 } else {
-                    prevChap = currentChap - 1
+                    guard let target = neighborIndex(from: currentChap, direction: .previous) else { return nil }
+                    prevChap = target
                     let count = pageCount(inChapter: prevChap)
                     guard count > 0 else { return nil }
                     prevIdx = count - 1
@@ -1628,7 +1654,8 @@ public final class MTSKReadPageContainer: UIPageViewController, UIPageViewContro
                 prevChap = currentChap
                 prevIdx = currentIdx - 1
             } else {
-                prevChap = currentChap - 1
+                guard let target = neighborIndex(from: currentChap, direction: .previous) else { return nil }
+                prevChap = target
                 let count = pageCount(inChapter: prevChap)
                 guard count > 0 else { return nil }
                 prevIdx = count - 1
@@ -1669,7 +1696,8 @@ public final class MTSKReadPageContainer: UIPageViewController, UIPageViewContro
                     nextChap = currentChap
                     nextIdx = currentIdx + 1
                 } else {
-                    nextChap = currentChap + 1
+                    guard let target = neighborIndex(from: currentChap, direction: .next) else { return nil }
+                    nextChap = target
                     guard pageCount(inChapter: nextChap) > 0 else { return nil }
                     nextIdx = 0
                 }
@@ -1687,7 +1715,8 @@ public final class MTSKReadPageContainer: UIPageViewController, UIPageViewContro
                 nextChap = currentChap
                 nextIdx = currentIdx + 1
             } else {
-                nextChap = currentChap + 1
+                guard let target = neighborIndex(from: currentChap, direction: .next) else { return nil }
+                nextChap = target
                 guard pageCount(inChapter: nextChap) > 0 else { return nil }
                 nextIdx = 0
             }

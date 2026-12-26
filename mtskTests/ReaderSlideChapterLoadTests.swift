@@ -305,14 +305,22 @@ final class ReaderSlideChapterLoadTests: XCTestCase {
         container.gotoNextPage(animated: false)
         wait(for: [nextRequested], timeout: 2)
 
-        container.setAdjacentPages([1: models(chapter: 1, count: 2)])
+        // 同一目录中间隔着卷头和导航项，只有索引 4 是可读邻章。
+        let nextPages = models(chapter: 4, count: 2)
+        container.chapterWindow = { center in
+            ReaderChapterWindow(center: center, previous: .boundary,
+                                next: .ready(index: 4, id: nextPages[0].chapterID))
+        }
+        container.setAdjacentPages([1: models(chapter: 1, count: 2), 4: nextPages])
+        XCTAssertFalse(container.hasPreparedAutomaticPage(nextChapterIndex: 1))
+        XCTAssertTrue(container.hasPreparedAutomaticPage(nextChapterIndex: 4))
         let advanced = expectation(description: "advanced into cached next chapter page 0")
         delegate.onReport = { chapter, page in
-            if chapter == 1, page == 0 { advanced.fulfill() }
+            if chapter == 4, page == 0 { advanced.fulfill() }
         }
         container.gotoNextPage(animated: false)
         wait(for: [advanced], timeout: 5)
-        XCTAssertEqual(container.currentChapterIndex, 1)
+        XCTAssertEqual(container.currentChapterIndex, 4)
         XCTAssertEqual(container.currentPageIndex, 0)
     }
 

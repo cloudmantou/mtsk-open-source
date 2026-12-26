@@ -24,6 +24,7 @@ struct MTSKUIKitReaderBridgeView: UIViewControllerRepresentable {
     let onInlineAction: ((String, String, String, String) -> Void)?
     let paragraphLayer: ReaderParagraphLayer?
     let inlineMediaViewFactory: ReaderInlineMediaViewFactory?
+    let chapterWindow: ((Int) -> ReaderChapterWindow)?
     let adjacentCandidates: [ReaderAdjacentChapterPageCandidate]
     let initialPage: Int
     let initialTextOffset: Int?
@@ -98,6 +99,7 @@ struct MTSKUIKitReaderBridgeView: UIViewControllerRepresentable {
         chapterTitle: String,
         text: String,
         contentRevision: String = "",
+        chapterWindow: ((Int) -> ReaderChapterWindow)? = nil,
         adjacentCandidates: [ReaderAdjacentChapterPageCandidate] = [],
         initialPage: Int = 0,
         initialTextOffset: Int? = nil,
@@ -181,6 +183,7 @@ struct MTSKUIKitReaderBridgeView: UIViewControllerRepresentable {
         self.paragraphLayer = paragraphLayer
         self.inlineMediaViewFactory = inlineMediaViewFactory
         self.backgroundTheme = backgroundTheme
+        self.chapterWindow = chapterWindow
         self.adjacentCandidates = adjacentCandidates
         self.navigationRevision = navigationRevision
         self.initialTextOffset = initialTextOffset
@@ -257,6 +260,7 @@ struct MTSKUIKitReaderBridgeView: UIViewControllerRepresentable {
     func makeUIViewController(context: Context) -> MTSKReaderEngineHostViewController {
         let host = MTSKReaderEngineHostViewController()
         host.slideLoad = slideLoad
+        host.chapterWindow = chapterWindow
         host.delegate = context.coordinator
         context.coordinator.awaitingInitialPageReport = true
         configureHost(host)
@@ -300,6 +304,7 @@ struct MTSKUIKitReaderBridgeView: UIViewControllerRepresentable {
 
     func updateUIViewController(_ host: MTSKReaderEngineHostViewController, context: Context) {
         host.slideLoad = slideLoad
+        host.chapterWindow = chapterWindow
         let pageRequestChanged = context.coordinator.requestedPage != currentPage
         context.coordinator.requestedPage = currentPage
         context.coordinator.parent = self
