@@ -254,7 +254,7 @@ struct LocalBookReaderView: View {
         let initialOriginalEPUB = book.format == .epub
             && ((UserDefaults.standard.object(forKey: book.originalEPUBPreferenceKey) as? Bool) ?? epubSpineLayout.isEntirelyFixed)
         let initialPDFMode = book.format == .pdf
-            ? (LocalPDFDisplayMode(rawValue: UserDefaults.standard.string(forKey: book.pdfDisplayModePreferenceKey) ?? "") ?? .original)
+            ? (LocalPDFDisplayMode(rawValue: UserDefaults.standard.integer(forKey: book.pdfDisplayModePreferenceKey)) ?? .original)
             : .original
         let usesIsolated = (book.format == .pdf && initialPDFMode != .reflow) || initialOriginalEPUB
         return usesIsolated ? nil : LocalBookReadAloudSource.bookID(for: book)
