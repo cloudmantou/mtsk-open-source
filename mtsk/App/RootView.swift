@@ -387,6 +387,7 @@ struct RootView: View {
     @State private var showsSourceQRScanner = false
     @State private var pendingScannedSourceText: String?
     @State private var hasActiveBookshelfPresentation = false
+    @State private var settingsToolRoute: AppRoute?
     @State private var allowsLANReading = true
     @State private var lanReadingPaywallFeature: PremiumFeature?
     @State private var lanReadingAccessTask: Task<Void, Never>?
@@ -745,9 +746,8 @@ struct RootView: View {
                             }
                             .rootRouteDestination(route: $navigationCoordinator.route) { route in
                                 switch route {
-                                case .siteManager:
-                                    SiteManagerReplicaView(viewModel: sourceLibraryViewModel)
-                                        .appContainerEnvironment(container)
+                                case .siteManager, .readingHistory, .lanReading, .wifiTransfer, .shelfGroups, .drawerMenuEditor:
+                                    libraryToolDestination(route)
                                 case .sourceDetail(let alias):
                                     sourceDetailDestination(alias: alias)
                 case .meSettings(let initialDestination):
@@ -764,41 +764,24 @@ struct RootView: View {
                             initialDestination: initialDestination,
                             localLibrary: localBookLibrary,
                             sourceLibrary: sourceLibraryViewModel,
-                            onNavigate: { navigationCoordinator.push($0) }
-                        )
+                                            onNavigate: openFromSettings
+                                        )
+                                        .compatibleNestedNavigationDestination(item: $settingsToolRoute) { tool in
+                                            libraryToolDestination(tool)
+                                        }
+                                        .onDisappear {
+                                            if navigationCoordinator.route == nil { settingsToolRoute = nil }
+                                        }
                     }
-                case .readingHistory:
-                    makeReadingHistoryView()
+
                 case .cloudBackup:
                     CloudBackupPage(viewModel: makeMeViewModel(), localLibrary: localBookLibrary)
-                case .lanReading:
-                    LANReadingSheet(container: container)
-                case .wifiTransfer:
-                    LocalWiFiTransferSheet(
-                        initialTab: .book,
-                        localLibrary: localBookLibrary
-                    )
+
                 case .announcement:
                     AnnouncementPage()
                 case .about:
                     AboutPage()
-                case .shelfGroups:
-                    let counts = shelfCounts
-                    BookshelfGroupManagerView(
-                        selectedShelf: selectedShelf,
-                        defaultShelfCount: counts.defaultCount,
-                        customShelfCounts: counts.customCounts,
-                        onSelectShelf: { shelf in
-                            homeMode = .bookshelf
-                            selectedShelfRaw = shelf.rawValue
-                        },
-                        onDeleteGroup: { groupID in
-                            await deleteCustomGroup(groupID)
-                        }
-                    )
-                case .drawerMenuEditor:
-                    DrawerMenuEditorView(customGroups: customGroups)
-                        .hidesNavigationBarCompat(false)
+
                 case .search(let query, let scopeID):
                     searchRouteView(query: query, scopeID: scopeID)
                 case .discoverSourcePicker:
@@ -895,7 +878,7 @@ struct RootView: View {
         ),
         onUnlocked: { unlocked in
             if unlocked == .lanReading {
-                navigationCoordinator.present(.lanReading)
+                presentFromCurrentPage(.lanReading)
             }
         }
     )
@@ -1562,7 +1545,7 @@ struct RootView: View {
             initialDestination: nil,
             localLibrary: localBookLibrary,
             sourceLibrary: sourceLibraryViewModel,
-            onNavigate: { navigationCoordinator.present($0) },
+            onNavigate: openFromSettings,
             embedsInHome: true,
             bottomSafeAreaInset: bottomInset,
             topContentInset: topInset,
@@ -2011,11 +1994,69 @@ struct RootView: View {
         }
     }
 
+    private func openFromSettings(_ route: AppRoute) {
+        if route == .lanReading {
+            openLANReading()
+        } else {
+            presentFromCurrentPage(route)
+        }
+    }
+
+    /// 悬浮栏设置位于首页。侧栏推入的设置需保留原页面及搜索内容。
+    private func presentFromCurrentPage(_ route: AppRoute) {
+        guard case .meSettings? = navigationCoordinator.route else {
+            navigationCoordinator.present(route)
+            return
+        }
+        if RootNavigationMechanism.usesPathDrivenStack {
+            navigationCoordinator.push(route)
+        } else {
+            settingsToolRoute = route
+        }
+    }
+
+    @ViewBuilder
+    private func libraryToolDestination(_ route: AppRoute) -> some View {
+        switch route {
+        case .siteManager:
+            SiteManagerReplicaView(viewModel: sourceLibraryViewModel)
+                .appContainerEnvironment(container)
+        case .readingHistory:
+            makeReadingHistoryView()
+        case .lanReading:
+            LANReadingSheet(container: container)
+        case .wifiTransfer:
+            LocalWiFiTransferSheet(
+                initialTab: .book,
+                localLibrary: localBookLibrary
+            )
+        case .shelfGroups:
+            let counts = shelfCounts
+            BookshelfGroupManagerView(
+                selectedShelf: selectedShelf,
+                defaultShelfCount: counts.defaultCount,
+                customShelfCounts: counts.customCounts,
+                onSelectShelf: { shelf in
+                    homeMode = .bookshelf
+                    selectedShelfRaw = shelf.rawValue
+                },
+                onDeleteGroup: { groupID in
+                    await deleteCustomGroup(groupID)
+                }
+            )
+        case .drawerMenuEditor:
+            DrawerMenuEditorView(customGroups: customGroups)
+                .hidesNavigationBarCompat(false)
+        default:
+            EmptyView()
+        }
+    }
+
     private func openLANReading() {
         lanReadingAccessTask?.cancel()
         let gate = container.premiumGate
         if gate.allows(.lanReading) {
-            navigationCoordinator.present(.lanReading)
+            presentFromCurrentPage(.lanReading)
             return
         }
         if gate.resolvedAccess(to: .lanReading) == false {
@@ -2026,7 +2067,7 @@ struct RootView: View {
             defer { lanReadingAccessTask = nil }
             do {
                 try await gate.requireResolved(.lanReading)
-                navigationCoordinator.present(.lanReading)
+                presentFromCurrentPage(.lanReading)
             } catch is CancellationError {
                 return
             } catch let required as PremiumRequiredError {
@@ -2684,7 +2725,7 @@ struct RootView: View {
                 }
 
             Color.clear
-                .sheet(
+                .fullScreenCover(
                     item: $pendingExternalLayoutTrial,
                     onDismiss: {
                         processExternalSourceFilesIfNeeded()
@@ -2696,9 +2737,6 @@ struct RootView: View {
                         appearance: ReaderAppearanceLibrary.shared,
                         previewContext: trial.previewContext,
                         forceStandardScope: true,
-                        bookID: nil,
-                        allowsDialogueHighlight: false,
-                        showDialogueHighlight: false,
                         initialTrialPreset: trial.preset,
                         onDidCommit: { _ in
                             ReaderPreferencesStore.notifyStandardLayoutReloaded(in: .standard)
@@ -4074,8 +4112,6 @@ extension View {
         isNavigationRoot: Bool = false,
         keepsInvisibleBarOnRoot: Bool = false,
         fullScreenBack: FullScreenBackAction? = nil,
-        onEdgeBackDismiss: (() -> Void)? = nil,
-        onBackSwipeProgress: ((NavigationBackSwipeProgress?) -> Void)? = nil,
         backButtonAccessibilityIdentifier: String? = nil
     ) -> some View {
         // 模态弹窗根页（`isNavigationRoot && !keepsInvisibleBarOnRoot`）照旧真隐藏。
@@ -4095,8 +4131,6 @@ extension View {
                                           prefersHiddenBar: hidden,
                                           isNavigationRoot: isNavigationRoot,
                                           fullScreenBack: fullScreenBack,
-                                          onEdgeBackDismiss: onEdgeBackDismiss,
-                                          onBackSwipeProgress: onBackSwipeProgress,
                                           backButtonAccessibilityIdentifier: backButtonAccessibilityIdentifier)
                 }
         } else if #available(iOS 17.0, *) {
@@ -4106,8 +4140,6 @@ extension View {
                                           interactiveClose: interactiveClose, prefersHiddenBar: hidden,
                                           isNavigationRoot: isNavigationRoot,
                                           fullScreenBack: fullScreenBack,
-                                          onEdgeBackDismiss: onEdgeBackDismiss,
-                                          onBackSwipeProgress: onBackSwipeProgress,
                                           backButtonAccessibilityIdentifier: backButtonAccessibilityIdentifier)
                 }
         } else {
@@ -4117,8 +4149,6 @@ extension View {
                                           interactiveClose: interactiveClose, prefersHiddenBar: hidden,
                                           isNavigationRoot: isNavigationRoot,
                                           fullScreenBack: fullScreenBack,
-                                          onEdgeBackDismiss: onEdgeBackDismiss,
-                                          onBackSwipeProgress: onBackSwipeProgress,
                                           backButtonAccessibilityIdentifier: backButtonAccessibilityIdentifier)
                 }
         }
@@ -4130,8 +4160,6 @@ extension View {
                                           interactiveClose: interactiveClose, prefersHiddenBar: hidden,
                                           isNavigationRoot: isNavigationRoot,
                                           fullScreenBack: fullScreenBack,
-                                          onEdgeBackDismiss: onEdgeBackDismiss,
-                                          onBackSwipeProgress: onBackSwipeProgress,
                                           backButtonAccessibilityIdentifier: backButtonAccessibilityIdentifier)
                 }
         } else {
@@ -4141,8 +4169,6 @@ extension View {
                                           interactiveClose: interactiveClose, prefersHiddenBar: hidden,
                                           isNavigationRoot: isNavigationRoot,
                                           fullScreenBack: fullScreenBack,
-                                          onEdgeBackDismiss: onEdgeBackDismiss,
-                                          onBackSwipeProgress: onBackSwipeProgress,
                                           backButtonAccessibilityIdentifier: backButtonAccessibilityIdentifier)
                 }
         }
@@ -4155,8 +4181,6 @@ extension View {
                                        prefersHiddenBar: Bool = false,
                                        isNavigationRoot: Bool = false,
                                        fullScreenBack: FullScreenBackAction? = nil,
-                                       onEdgeBackDismiss: (() -> Void)? = nil,
-                                       onBackSwipeProgress: ((NavigationBackSwipeProgress?) -> Void)? = nil,
                                        backButtonAccessibilityIdentifier: String? = nil) -> some View {
         #if canImport(UIKit)
         NavigationBackGesture(isEnabled: isEnabled, onInterceptedBack: onInterceptedBack,
@@ -4164,8 +4188,6 @@ extension View {
                               prefersHiddenBar: prefersHiddenBar,
                               isNavigationRoot: isNavigationRoot,
                               fullScreenBack: fullScreenBack,
-                              onEdgeBackDismiss: onEdgeBackDismiss,
-                              onBackSwipeProgress: onBackSwipeProgress,
                               backButtonAccessibilityIdentifier: backButtonAccessibilityIdentifier)
             .frame(width: 0, height: 0)
             .allowsHitTesting(false)

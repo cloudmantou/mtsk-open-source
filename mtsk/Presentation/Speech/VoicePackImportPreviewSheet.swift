@@ -70,7 +70,6 @@ struct VoicePackImportPreviewSheet: View {
             .appSettingsSurface()
             .navigationTitle("导入语音包预览")
             .navigationBarTitleDisplayMode(.inline)
-            .tint(XiangseStyle.accent)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("取消") {
@@ -115,7 +114,6 @@ struct VoicePackImportPreviewSheet: View {
         VStack(spacing: AppSpacing.compact) {
             Toggle("导入后立即切换到新语音包", isOn: $activateAfterImport)
                 .appFont(size: 13)
-                .tint(XiangseStyle.accent)
 
             HStack {
                 Text("已选 \(selectedIDs.count) 个")
@@ -126,7 +124,7 @@ struct VoicePackImportPreviewSheet: View {
                     selectedIDs = isAllSelected ? [] : allIDs
                 }
                 .appFont(size: 13, weight: .semibold)
-                .foregroundStyle(XiangseStyle.accent)
+                .foregroundStyle(AppPalette.interactiveAccent)
             }
 
             HStack(spacing: AppSpacing.compact) {

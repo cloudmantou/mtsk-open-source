@@ -651,14 +651,14 @@ struct SpeechRoleEditor: View {
             .appFont(size: 15)
             .pickerStyle(.menu)
             .textFieldStyle(.roundedBorder)
-            .tint(XiangseStyle.readerAccent)
+            .appThemeTint()
             .padding(AppSpacing.standard)
             .background(InkPaper.groupedCanvas)
         } else {
             CompatibleNavigationRoot {
                 Form {
-                    Section("角色") { roleFields }
-                    Section { voiceFields } header: { Text("朗读声音") }
+                    Section("角色") { roleFields }.inkListRowSurface()
+                    Section { voiceFields } header: { Text("朗读声音") }.inkListRowSurface()
                 }
                 .appSettingsSurface()
                 .navigationTitle(isNarrator ? String(localized: "旁白声音") : String(localized: "角色声音"))

@@ -30,8 +30,6 @@ struct TTSConfigSettingsView: View {
     @AppStorage(ReadAloudPositionPreference.defaultsKey) private var positionPreference = ReadAloudPositionPreference.ask
     @AppStorage(SpeechListeningQuickStart.defaultsKey) private var defaultsForNewBooks: Data?
 
-    @State private var diskCacheBytes: Int64 = 0
-    @State private var showClearCacheAlert: Bool = false
     @State private var allowsCustomThirdParty = SpeechAccessPolicy.allowsCustomThirdPartyTTS()
     @State private var paywallFeature: PremiumFeature?
     @State private var pendingUnlockAction: (() -> Void)?
@@ -51,6 +49,7 @@ struct TTSConfigSettingsView: View {
     @State private var officialVoice = ""
     @State private var draftKind: TTSProviderKind = .system
     @State private var draftCustomKind: TTSProviderKind = .openAICompatible
+    @State private var draftVoicePackID: UUID?
     @State private var providerDrafts: [TTSProviderKind: ProviderDraft] = [:]
     @State private var draftPlaybackRate: Float = 1.0
     @State private var draftEnablePrefetch: Bool = true
@@ -82,14 +81,22 @@ struct TTSConfigSettingsView: View {
 
     private enum ConsentAction { case save, test }
 
+    private var selectedDraftVoicePack: TTSProviderProfile? {
+        if let draftVoicePackID,
+           let matched = store.importedVoicePacks.first(where: { $0.id == draftVoicePackID }) {
+            return matched
+        }
+        return store.activeProfile.isImportedVoicePack ? store.activeProfile : nil
+    }
+
     private var draftProfile: TTSProviderProfile {
         if draftOfficial {
             var profile = store.profiles.first(where: { $0.isOfficial }) ?? OfficialTTSConfig.profile
             profile.voice = officialVoice
             return profile
         }
-        if (draftKind == .httpTTS || draftKind == .localModel), store.activeProfile.isImportedVoicePack {
-            return store.activeProfile
+        if (draftKind == .httpTTS || draftKind == .localModel), let pack = selectedDraftVoicePack {
+            return pack
         }
         let preset: TTSProviderProfile
         switch draftKind {
@@ -117,14 +124,12 @@ struct TTSConfigSettingsView: View {
         // 纸色主题下换掉系统灰底和白色行底（与听书设置页的卡片同色）；经典保持系统表单原样。
         Form {
             modelSelectionSection.inkListRowSurface()
-            voicePackSection.inkListRowSurface()
             if draftOfficial {
                 Section { OfficialSpeechVoicePicker(selection: $officialVoice) }.inkListRowSurface()
             } else {
                 modelConfigurationSection.inkListRowSurface()
             }
             playbackSection.inkListRowSurface()
-            cacheSection.inkListRowSurface()
             cloudPrivacySection.inkListRowSurface()
         }
         .appSettingsSurface()
@@ -132,8 +137,10 @@ struct TTSConfigSettingsView: View {
             if store.activeProfile.isImportedVoicePack {
                 draftOfficial = false
                 draftKind = store.activeProfile.kind
+                draftVoicePackID = store.activeProfile.id
             } else if draftKind == .httpTTS || draftKind == .localModel {
                 draftKind = store.activeProfile.kind
+                draftVoicePackID = nil
             }
         }
         .onChangeCompat(of: draftKind) { _ in invalidateRemoteModels() }
@@ -168,18 +175,6 @@ struct TTSConfigSettingsView: View {
         }
         .onAppear {
             loadDraftsFromStore()
-            refreshCacheSize()
-        }
-        .alert("确认清空缓存", isPresented: $showClearCacheAlert) {
-            Button("取消", role: .cancel) {}
-            Button("清空", role: .destructive) {
-                TTSAudioCache.shared.clearAll()
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-                    refreshCacheSize()
-                }
-            }
-        } message: {
-            Text("将删除本地已缓存的听书音频文件，不影响配置与书籍。")
         }
         .alert("连接测试", isPresented: $showTestResult) {
             Button("好", role: .cancel) {}
@@ -263,7 +258,21 @@ struct TTSConfigSettingsView: View {
 
     @ViewBuilder
     private var modelSelectionSection: some View {
-        Section(header: Text("语音模型"), footer: Text("修改语音模型和播放设置后，点右上角「保存」生效。")) {
+        Section(
+            header: Text("语音源与语音包"),
+            footer: Text("修改语音模型和播放设置后，点右上角「保存」生效；音频缓存清理已统一至「设置 → 存储与缓存管理」。")
+        ) {
+            modelRow(
+                title: "系统语音",
+                subtitle: "由 iOS 系统语音处理（免费）",
+                icon: "iphone",
+                isSelected: !draftOfficial && draftKind == .system,
+                locked: false
+            ) {
+                draftOfficial = false
+                draftKind = .system
+            }
+
             modelRow(
                 title: "自定义小米 MiMo",
                 subtitle: "拟真 AI 语音 · 支持官方音色 (BYOK)",
@@ -277,15 +286,23 @@ struct TTSConfigSettingsView: View {
                 }
             }
 
-            modelRow(
-                title: "系统语音",
-                subtitle: "由 iOS 系统语音处理（免费）",
-                icon: "iphone",
-                isSelected: !draftOfficial && draftKind == .system,
-                locked: false
-            ) {
-                draftOfficial = false
-                draftKind = .system
+            ForEach(store.importedVoicePacks) { pack in
+                let isSelected = !draftOfficial
+                    && (draftKind == .httpTTS || draftKind == .localModel)
+                    && selectedDraftVoicePack?.id == pack.id
+                modelRow(
+                    title: pack.name,
+                    subtitle: pack.voicePackConfig?.httpRule != nil ? "已导入语音包 · HTTP TTS" : "已导入语音包",
+                    icon: "waveform",
+                    isSelected: isSelected,
+                    locked: !allowsCustomThirdParty
+                ) {
+                    requireCustomThirdPartyAccess {
+                        draftOfficial = false
+                        draftKind = pack.kind
+                        draftVoicePackID = pack.id
+                    }
+                }
             }
 
             modelRow(
@@ -300,61 +317,44 @@ struct TTSConfigSettingsView: View {
                     draftKind = draftCustomKind
                 }
             }
-        }
-    }
 
-    private var voicePackSection: some View {
-        Section(header: Text("语音包")) {
-            if usesRootRouteNavigation {
-                Button { onOpenVoicePackManager?() } label: { voicePackRowLabel }
-                    .buttonStyle(AppRowHighlightButtonStyle())
-            } else {
-                NavigationLink { VoicePackManagerView() } label: { voicePackRowLabel }
-            }
+            voicePackLink(store.importedVoicePacks.isEmpty ? "导入语音包" : "导入与管理语音包（\(store.importedVoicePacks.count) 个）")
         }
     }
 
     @ViewBuilder
     private func voicePackLink(_ title: String) -> some View {
         if usesRootRouteNavigation {
-            Button(title) { onOpenVoicePackManager?() }
-        } else {
-            NavigationLink(title) { VoicePackManagerView() }
-        }
-    }
-
-    private var voicePackRowLabel: some View {
-        HStack(spacing: AppSpacing.compact) {
-            settingsIcon("waveform.and.mic", isSelected: store.activeProfile.isImportedVoicePack)
-
-            VStack(alignment: .leading, spacing: 2) {
-                Text("语音包管理").appChromeFont(size: 15, weight: .medium).foregroundStyle(InkPaper.primaryText)
-                if store.activeProfile.isImportedVoicePack {
-                    Text("当前使用：\(store.activeProfile.name)").appChromeFont(size: 12).foregroundStyle(XiangseStyle.readerAccent)
-                } else {
-                    Text("已导入 \(store.importedVoicePacks.count) 个 · 支持 Legado httpTTS、链接、剪贴板")
-                        .appChromeFont(size: 12).foregroundStyle(InkPaper.secondaryText)
+            Button {
+                onOpenVoicePackManager?()
+            } label: {
+                HStack {
+                    Text(title)
+                        .foregroundStyle(XiangseStyle.readerAccent)
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                        .appChromeFont(size: 13, weight: .semibold)
+                        .foregroundStyle(InkPaper.tertiaryText)
                 }
             }
-
-            Spacer()
-
-            if !allowsCustomThirdParty {
-                PremiumFeatureBadge()
-            } else if store.activeProfile.isImportedVoicePack {
-                Image(systemName: "checkmark.circle.fill").foregroundStyle(XiangseStyle.readerAccent).appChromeFont(size: 18)
+            .buttonStyle(AppRowHighlightButtonStyle())
+        } else {
+            NavigationLink {
+                VoicePackManagerView()
+            } label: {
+                Text(title)
+                    .foregroundStyle(XiangseStyle.readerAccent)
             }
         }
     }
 
-    /// 设置行左侧的图标：统一一个颜色放在浅色圆角底上（以前蓝、橙、紫、青各一种）；选中项用强调色。
+    /// 设置行左侧单色极简细线图标：默认次级墨色，选中项用主题强调色。
     private func settingsIcon(_ name: String, isSelected: Bool) -> some View {
         Image(systemName: name)
-            .appChromeFont(size: 15, weight: .medium)
+            .appChromeFont(size: 16.5, weight: .regular)
             .foregroundStyle(isSelected ? XiangseStyle.readerAccent : InkPaper.secondaryText)
-            .frame(width: 32, height: 32)
-            .background(RoundedRectangle(cornerRadius: AppRadius.small, style: .continuous)
-                .fill(InkPaper.primaryText.opacity(0.06)))
+            .frame(width: 24, alignment: .center)
+            .accessibilityHidden(true)
     }
 
     private func modelRow(
@@ -458,58 +458,57 @@ struct TTSConfigSettingsView: View {
             }
         } else if draftKind == .httpTTS || draftKind == .localModel {
             Section(header: Text("当前语音包")) {
-                if store.activeProfile.isImportedVoicePack {
+                if let activePack = selectedDraftVoicePack {
                     HStack {
                         Text("名称")
                         Spacer()
-                        Text(store.activeProfile.name)
+                        Text(activePack.name)
                             .foregroundStyle(.secondary)
                     }
-                    if !store.activeProfile.endpoint.isEmpty {
+                    if !activePack.endpoint.isEmpty {
                         HStack {
                             Text("服务地址")
                             Spacer()
-                            Text(store.activeProfile.endpoint)
+                            Text(activePack.endpoint)
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                                 .lineLimit(2)
                         }
                     }
-                    if let options = store.activeProfile.voicePackConfig?.httpRule?.loginUIVoiceOptions,
+                    if let options = activePack.voicePackConfig?.httpRule?.loginUIVoiceOptions,
                        !options.isEmpty {
                         // loginUi 预设音色（type=button、action 形如 p1()）：下拉直接选，
                         // 选中项打勾，选中后执行对应 action 并落盘 sourceVariables。
                         Picker("音色", selection: Binding(
                             get: {
-                                HTTPTTSProvider(profile: store.activeProfile).selectedLoginUIVoiceID()
+                                HTTPTTSProvider(profile: activePack).selectedLoginUIVoiceID()
                                     ?? options.first?.id ?? ""
                             },
-                            set: { selectLoginUIVoice($0) }
+                            set: { selectLoginUIVoice($0, for: activePack) }
                         )) {
                             ForEach(options) { option in
                                 Text(option.name).tag(option.id)
                             }
                         }
-                    } else if !store.activeProfile.voice.isEmpty {
+                    } else if !activePack.voice.isEmpty {
                         HStack {
                             Text("音色")
                             Spacer()
-                            Text(store.activeProfile.voice)
+                            Text(activePack.voice)
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
                         }
                     }
                     // 含 loginUi / 登录脚本的语音包（如 MiMo）：保存 Key 后仍能从这里打开登录页选音色。
-                    if let httpRule = store.activeProfile.voicePackConfig?.httpRule,
+                    if let httpRule = activePack.voicePackConfig?.httpRule,
                        (!httpRule.parseLoginUIFields().isEmpty || !(httpRule.loginUrl ?? "").isEmpty) {
                         Button {
-                            loginSheetProfile = store.activeProfile
+                            loginSheetProfile = activePack
                         } label: {
                             Label("账号 / 选择音色", systemImage: "person.badge.key")
                         }
                         .accessibilityIdentifier("tts.voicepack.login.entry")
                     }
-                    voicePackLink("切换 / 管理语音包")
                 } else {
                     voicePackLink("选择或导入语音包")
                 }
@@ -684,23 +683,6 @@ struct TTSConfigSettingsView: View {
         }
     }
 
-    // MARK: - 4. Cache Section
-
-    private var cacheSection: some View {
-        Section(header: Text("本地缓存")) {
-            HStack {
-                Text("已缓存音频")
-                Spacer()
-                Text(TTSAudioCache.formatBytes(diskCacheBytes))
-                    .foregroundStyle(.secondary)
-            }
-
-            Button("清空音频缓存", role: .destructive) {
-                showClearCacheAlert = true
-            }
-        }
-    }
-
     // MARK: - Draft Plumbing
 
     private func draftFieldBinding(_ keyPath: WritableKeyPath<ProviderDraft, String>) -> Binding<String> {
@@ -799,8 +781,10 @@ struct TTSConfigSettingsView: View {
         officialVoice = store.profiles.first(where: { $0.isOfficial })?.voice ?? ""
         if !allowsCustomThirdParty && store.activeProfile.accessTier == .customThirdParty {
             draftKind = .system
+            draftVoicePackID = nil
         } else {
             draftKind = store.activeProfile.kind
+            draftVoicePackID = store.activeProfile.isImportedVoicePack ? store.activeProfile.id : nil
         }
         let customKinds: [TTSProviderKind] = [.openAICompatible, .minimax, .doubao]
         draftCustomKind = customKinds.contains(store.activeProfile.kind)
@@ -873,7 +857,10 @@ struct TTSConfigSettingsView: View {
             paywallFeature = .customThirdPartyTTS
             return false
         }
-        if (draftKind == .httpTTS || draftKind == .localModel), store.activeProfile.isImportedVoicePack {
+        if (draftKind == .httpTTS || draftKind == .localModel), let pack = selectedDraftVoicePack {
+            if store.activeProfileID != pack.id {
+                store.selectProfile(pack)
+            }
             commitPlaybackPreferences(forceSessionReloadIfPolicyChanged: true)
             return true
         }
@@ -929,8 +916,7 @@ struct TTSConfigSettingsView: View {
 
     /// 草稿连接测试（MiMo/系统语音；自定义模型保存后首次播放验证）。
     /// loginUi 预设音色（如 MiMo 的 p1()/p2()）选中后执行对应 action 并落盘。
-    private func selectLoginUIVoice(_ voiceID: String) {
-        let profile = store.activeProfile
+    private func selectLoginUIVoice(_ voiceID: String, for profile: TTSProviderProfile) {
         Task { @MainActor in
             do {
                 let provider = HTTPTTSProvider(profile: profile)
@@ -991,9 +977,5 @@ struct TTSConfigSettingsView: View {
                 }
             }
         }
-    }
-
-    private func refreshCacheSize() {
-        diskCacheBytes = TTSAudioCache.shared.currentDiskUsageBytes()
     }
 }

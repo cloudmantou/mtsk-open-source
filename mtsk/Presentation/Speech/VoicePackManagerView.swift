@@ -107,12 +107,12 @@ struct VoicePackManagerView: View {
 
     private var baseList: some View {
         List {
-            importEntrySection
+            importEntrySection.inkListRowSurface()
 
             if packs.isEmpty {
-                emptyStateSection
+                emptyStateSection.inkListRowSurface()
             } else {
-                importedPacksSection
+                importedPacksSection.inkListRowSurface()
             }
         }
         .appSettingsSurface()
@@ -323,7 +323,7 @@ struct VoicePackManagerView: View {
                 } label: {
                     HStack(spacing: 8) {
                         Image(systemName: isActive ? "checkmark.circle.fill" : "circle")
-                            .foregroundStyle(isActive ? Color.accentColor : Color.secondary)
+                            .foregroundStyle(isActive ? AppPalette.interactiveAccent : Color.secondary)
                         VStack(alignment: .leading, spacing: 3) {
                             HStack(spacing: 6) {
                                 Text(pack.name)
@@ -334,8 +334,8 @@ struct VoicePackManagerView: View {
                                         .font(.caption2.weight(.semibold))
                                         .padding(.horizontal, 6)
                                         .padding(.vertical, 2)
-                                        .background(Color.accentColor.opacity(0.15), in: Capsule())
-                                        .foregroundStyle(Color.accentColor)
+                                        .background(AppPalette.interactiveAccent.opacity(0.15), in: Capsule())
+                                        .foregroundStyle(AppPalette.interactiveAccent)
                                 }
                             }
                             Text(packSubtitle(pack))
