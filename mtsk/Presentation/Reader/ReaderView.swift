@@ -2852,6 +2852,22 @@ private struct ReaderScreen: View {
     }
 
 
+    private func cacheToolbarButton(title: String, identifier: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: AppSpacing.xSmall) {
+                Image(systemName: "square.and.arrow.down")
+                    .appChromeFont(size: 22, weight: .light)
+                Text(title)
+                    .appChromeFont(size: 15, weight: .medium)
+            }
+            .foregroundStyle(ReadingChromeStyle.onChrome(0.64))
+            .frame(maxWidth: .infinity, minHeight: 64)
+        }
+        .buttonStyle(ReaderToolbarButtonStyle())
+        .disabled(chapterCacheTask != nil)
+        .accessibilityIdentifier(identifier)
+    }
+
     private var readerCacheToolbarPanel: some View {
         ReaderChapterCachePanel(
             presets: [
