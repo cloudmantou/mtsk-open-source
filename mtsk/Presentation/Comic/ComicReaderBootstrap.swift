@@ -130,9 +130,8 @@ final class ComicBatchCacheController: ObservableObject {
         try Task.checkCancellation()
         let (manifest, bundle) = try await loadChapter(request.chapter.index)
         try Task.checkCancellation()
-        if await offlineManager.isChapterComplete(manifest: manifest, bundle: bundle) {
-            return true
-        }
+        // 命中阅读缓存时仍走下载器，让下载管理为已有页面写入离线标记。
+        let wasCached = await offlineManager.isChapterComplete(manifest: manifest, bundle: bundle)
         onDetail(manifest.title, 0, manifest.pages.count)
         let pollTask = Task {
             while !Task.isCancelled {
@@ -160,7 +159,7 @@ final class ComicBatchCacheController: ObservableObject {
         }
         try Task.checkCancellation()
         if await offlineManager.isChapterComplete(manifest: manifest, bundle: bundle) {
-            return false
+            return wasCached
         }
         if let progress = await offlineManager.progress(
             bookID: manifest.bookID, chapterIndex: manifest.chapterIndex
@@ -346,6 +345,7 @@ struct ComicReaderBootstrapView: View {
     @State private var sourceToastScopeKey: String?
     /// 书架状态未查清前按「已在书架」处理，避免误弹试看退出提示。
     @State private var isInBookshelf = true
+    @State private var downloadPresenceToken = UUID()
 
     var bookshelfItem: BookshelfItemViewData?
     var onOpenCatalog: (() -> Void)?
@@ -519,6 +519,7 @@ struct ComicReaderBootstrapView: View {
         }
         .onAppear {
             // 换源取消返回时解冻，旧 session 继续上报；新 context 走 onChange 重建。
+            container.downloadManagement.setReader(downloadPresenceToken, bookID: context.bookID, kind: .comic)
             if let viewModel {
                 isSessionFrozen = false
                 viewModel.activateActualReadingSessionIfNeeded()
@@ -528,7 +529,8 @@ struct ComicReaderBootstrapView: View {
         .onChangeCompat(of: scenePhase) { newPhase in
             syncComicReadingSession(phase: newPhase)
         }
-        .onChangeCompat(of: context.bookID) { _ in
+        .onChangeCompat(of: context.bookID) { newBookID in
+            container.downloadManagement.setReader(downloadPresenceToken, bookID: newBookID, kind: .comic)
             // 换源成功：旧 VM/autosave/批量缓存全部丢弃，新 session 按新 context 重建。
             // 重建交给稳定宿主的 .task(id: sessionGeneration)，
             // 不再另起 Task —— 两次同代次 bootstrap 会竞争发布 VM。
@@ -549,6 +551,7 @@ struct ComicReaderBootstrapView: View {
             await refreshSourceToastScope(for: context.sourceID)
         }
         .onDisappear {
+            container.downloadManagement.setReader(downloadPresenceToken, bookID: nil, kind: .comic)
             isComicReaderVisible = false
             viewModel?.invalidateActualReadingSession()
             readingSession.end()
@@ -772,24 +775,23 @@ struct ComicReaderBootstrapView: View {
                 )
             }
         )
+        let chapterAssembly = container.comicChapterAssembly
         let vm = ComicReaderViewModel(
             chapters: resolved,
             startIndex: start.chapterIndex,
             provider: { [context] index in
-                try await Self.loadChapter(
+                try await chapterAssembly.loadChapter(
                     context: context,
                     chapters: resolved,
-                    chapterIndex: index,
-                    container: container
+                    chapterIndex: index
                 )
             },
             refreshProvider: { [context] index in
-                try await Self.loadChapter(
+                try await chapterAssembly.loadChapter(
                     context: context,
                     chapters: resolved,
                     chapterIndex: index,
-                    forceRefresh: true,
-                    container: container
+                    forceRefresh: true
                 )
             },
             imagePipeline: container.comicImagePipeline,
@@ -941,16 +943,15 @@ struct ComicReaderBootstrapView: View {
     private func startBatchCache(requests: [ReaderChapterCacheRequest]) {
         let currentContext = context
         let currentChapters = chapters
-        let currentContainer = container
+        let chapterAssembly = container.comicChapterAssembly
         batchCache.start(
             requests: requests,
-            offlineManager: currentContainer.comicOfflineManager,
+            offlineManager: container.comicOfflineManager,
             loadChapter: { chapterIndex in
-                try await Self.loadChapter(
+                try await chapterAssembly.loadChapter(
                     context: currentContext,
                     chapters: currentChapters,
-                    chapterIndex: chapterIndex,
-                    container: currentContainer
+                    chapterIndex: chapterIndex
                 )
             }
         )
@@ -969,70 +970,5 @@ struct ComicReaderBootstrapView: View {
             bookTitle: context.title,
             canTrack: canTrack
         )
-    }
-}
-
-private extension ComicReaderBootstrapView {
-    /// 单章装配：清单 + 图片源包（每次调用重新解析书源，换源后自动跟随新源）。
-    static func loadChapter(
-        context: ComicLaunchContext,
-        chapters: [ComicChapterDescriptor],
-        chapterIndex: Int,
-        forceRefresh: Bool = false,
-        container: DependencyContainer
-    ) async throws -> (manifest: ComicChapterManifest, source: ComicImageSourceBundle) {
-        guard let descriptor = chapters.first(where: { $0.index == chapterIndex }) else {
-            throw ReaderError.sourceNotFound("chapter \(chapterIndex)")
-        }
-        let sortedChapters = chapters.sorted(by: { $0.index < $1.index })
-        let nextChapterURL = sortedChapters.first(where: { $0.index > chapterIndex })?.url
-        let bookContext = comicBookContext(
-            context: context,
-            bookURL: descriptor.bookURL,
-            chapterListURL: descriptor.tocURL
-        )
-
-        let (manifest, _) = try await container.fetchComicChapterUseCase.execute(
-            bookID: context.bookID,
-            sourceID: context.sourceID,
-            chapterID: descriptor.id,
-            chapterURL: descriptor.url,
-            chapterIndex: descriptor.index,
-            title: descriptor.title,
-            nextChapterURL: nextChapterURL,
-            forceRefresh: forceRefresh,
-            bookContext: bookContext,
-            chapterVariables: descriptor.ruleVariables
-        )
-        let stored = try await container.sourceRepository.resolveBookSource(alias: context.sourceID)
-        let sourceHeaders = stored?.normalized.httpHeaders ?? [:]
-        let sourceURL = stored?.normalized.sourceUrl ?? ""
-        // 香色源按别名分区（`cookiePartitionKey`），Legado 源沿用 bookSourceUrl。
-        let xbsCookieOwnerKey = stored.flatMap {
-            SourceRuntimeEngine.isNativeXiangse($0.normalized.ruleEngine) ? $0.cookiePartitionKey : nil
-        }
-        let cookieOwnerKey = xbsCookieOwnerKey ?? stored?.normalized.legadoSource?.bookSourceUrl ?? sourceURL
-        let cookies = container.cookieManager.jar(forSourceKey: cookieOwnerKey).getCookie(for: sourceURL)
-        let cookieHeader = sourceHeaders.first { $0.key.caseInsensitiveCompare("cookie") == .orderedSame }?.value ?? ""
-        let authHeader = sourceHeaders.first { $0.key.caseInsensitiveCompare("authorization") == .orderedSame }?.value ?? ""
-        let authMaterial = "\(cookieHeader)#\(authHeader)#\(cookies)"
-        let authScope: String
-        let trimmedAuth = authMaterial.trimmingCharacters(in: CharacterSet(charactersIn: "# "))
-        if !trimmedAuth.isEmpty {
-            let hash = ComicImageCacheKey.hex(authMaterial)
-            authScope = "\(context.sourceID)#\(hash.prefix(12))"
-        } else {
-            authScope = context.sourceID
-        }
-        let bundle = ComicImageSourceBundle(
-            sourceHeaders: sourceHeaders,
-            legadoSource: stored?.normalized.legadoSource,
-            authScope: authScope,
-            bookURL: context.bookURL,
-            bookContext: bookContext,
-            cookieOwnerKey: xbsCookieOwnerKey,
-            usesNativeXBS: stored.map { SourceRuntimeEngine.isNativeXiangse($0.normalized.ruleEngine) } ?? false
-        )
-        return (manifest, bundle)
     }
 }

@@ -338,7 +338,7 @@ struct MeTabView: View {
                 .inkListRowSurface()
             }
 
-            if search.contains(.wifi) || search.contains(.lan)
+            if search.contains(.wifi) || search.contains(.lan) || search.contains(.downloads)
                 || search.contains(.backup) || search.contains(.export) || search.contains(.storage) {
                 Section("传输与数据") {
                     if search.contains(.wifi) {
@@ -346,6 +346,9 @@ struct MeTabView: View {
                     }
                     if search.contains(.lan) {
                         libraryToolRow(.lanReading, route: .lanReading)
+                    }
+                    if search.contains(.downloads) {
+                        libraryToolRow(.downloadManagement, route: .downloadManagement())
                     }
                     if search.contains(.backup) {
                         settingsRow(
@@ -1263,21 +1266,13 @@ private struct BookshelfSettingsPage: View {
     }
 }
 
-private struct ComicReaderSettingsPage: View {
-    @AppStorage(ComicReaderSettings.Key.pageTurn) private var pageTurnRaw = ComicPageTurnMode.scroll.rawValue
-    @AppStorage(ComicReaderSettings.Key.prefetchingEnabled) private var prefetchingEnabled = true
-    @AppStorage(ComicReaderSettings.Key.chapterFontSize) private var chapterFontSize = 15.0
-    @AppStorage(ComicReaderSettings.Key.chapterFontWeight) private var chapterFontWeight = 2.0
-    @AppStorage(ComicReaderSettings.Key.showChapterTitle) private var showChapterTitle = true
-    @AppStorage(ComicReaderSettings.Key.showPageProgress) private var showChapterProgress = true
-    @AppStorage(ComicReaderSettings.Key.showFullProgress) private var showBookProgress = false
-    @AppStorage(ComicReaderSettings.Key.fastScroll) private var fastScroll = false
-    @AppStorage(ComicReaderSettings.Key.showDividers) private var showDivider = false
-    @AppStorage(ComicReaderSettings.Key.showScrollIndicator) private var showScrollIndicator = false
-    @AppStorage(ComicReaderSettings.Key.comicBackground) private var comicBackground = ComicBackgroundColor.system
+@MainActor private struct ComicReaderSettingsPage: View {
+    /// 与阅读器面板共用同一个设置对象：默认值只在 `ComicReaderSettings.init` 一处定义，
+    /// 这里不再逐个声明 `@AppStorage` 默认值（两处默认值曾经出现不一致）。
+    @StateObject private var settings = ComicReaderSettings()
 
     private var isScrollMode: Bool {
-        ComicPageTurnPreference(storedMode: pageTurnRaw, storedReversed: nil).mode.isScroll
+        settings.pageTurn.isScroll
     }
 
     var body: some View {
@@ -1299,41 +1294,59 @@ private struct ComicReaderSettingsPage: View {
             }
             .inkListRowSurface()
 
+            Section("章节标题样式") {
+                Stepper(value: $settings.chapterFontSize,
+                        in: ReaderPageHeaderStyle.fontSizeRange,
+                        step: 1) {
+                    Text("字号 \(Int(settings.chapterHeaderStyle.fontSize))")
+                }
+                ComicChapterWeightGrid(
+                    weight: $settings.chapterFontWeight,
+                    titleColor: .secondary,
+                    fillColor: Color.primary.opacity(0.06)
+                )
+            }
+            .inkListRowSurface()
+
             Section("缓存") {
-                Toggle(ComicReaderSettings.title(for: ComicReaderSettings.Key.prefetchingEnabled), isOn: $prefetchingEnabled)
+                Toggle(ComicReaderSettings.title(for: ComicReaderSettings.Key.prefetchingEnabled), isOn: $settings.prefetchingEnabled)
                 Text(ComicReaderSettings.prefetchingDescription)
                     .font(.footnote).foregroundStyle(.secondary)
             }
             .inkListRowSurface()
 
             Section("进度信息") {
-                Toggle(ComicReaderSettings.title(for: ComicReaderSettings.Key.showChapterTitle), isOn: $showChapterTitle)
-                ReaderHeaderTypographyControls(fontSize: $chapterFontSize, fontWeight: $chapterFontWeight, title: String(localized: "章节标题"))
-                Toggle(ComicReaderSettings.title(for: ComicReaderSettings.Key.showPageProgress), isOn: $showChapterProgress)
-                Toggle(ComicReaderSettings.title(for: ComicReaderSettings.Key.showFullProgress), isOn: $showBookProgress)
+                Toggle(ComicReaderSettings.title(for: ComicReaderSettings.Key.showChapterTitle), isOn: $settings.showChapterTitle)
+                Toggle(ComicReaderSettings.title(for: ComicReaderSettings.Key.showPageProgress), isOn: $settings.showPageProgress)
+                Toggle(ComicReaderSettings.title(for: ComicReaderSettings.Key.showFullProgress), isOn: $settings.showFullProgress)
             }
             .inkListRowSurface()
 
             Section(ComicReaderSettings.title(for: ComicReaderSettings.Key.comicBackground)) {
-                ComicBackgroundOptionsPicker(selection: $comicBackground)
+                ComicBackgroundPalettePicker(
+                    selection: $settings.comicBackground,
+                    captionColor: .secondary,
+                    ringColor: Color.primary.opacity(0.18),
+                    selectedTitleColor: .primary
+                )
                 Text(ComicReaderSettings.comicBackgroundDescription)
                     .font(.footnote).foregroundStyle(.secondary)
             }
             .inkListRowSurface()
 
             Section("滚动") {
-                Toggle(ComicReaderSettings.title(for: ComicReaderSettings.Key.fastScroll), isOn: $fastScroll)
+                Toggle(ComicReaderSettings.title(for: ComicReaderSettings.Key.fastScroll), isOn: $settings.fastScroll)
                 Text("开启后，松手滑行距离更长，适合快速浏览长条漫画。")
                     .font(.footnote).foregroundStyle(.secondary)
-                Toggle(ComicReaderSettings.title(for: ComicReaderSettings.Key.showDividers), isOn: $showDivider)
-                Toggle(ComicReaderSettings.title(for: ComicReaderSettings.Key.showScrollIndicator), isOn: $showScrollIndicator)
+                Toggle(ComicReaderSettings.title(for: ComicReaderSettings.Key.showDividers), isOn: $settings.showDividers)
+                Toggle(ComicReaderSettings.title(for: ComicReaderSettings.Key.showScrollIndicator), isOn: $settings.showScrollIndicator)
             }
             .inkListRowSurface()
         }
         .appSettingsSurface()
         .navigationTitle("漫画阅读")
         .pageLifecycleLog("ComicReaderSettingsPage") {
-            "fastScroll=\(fastScroll) showDivider=\(showDivider)"
+            "fastScroll=\(settings.fastScroll) showDivider=\(settings.showDividers)"
         }
     }
 }
@@ -1774,7 +1787,7 @@ struct SettingsSearch {
         case sort, shelfSettings, custom, groups, plus
         case text, gestures, comic, tts, dictionary, history, stats
         case sources, searchSettings, rss, debugger
-        case wifi, lan, backup, export, storage
+        case wifi, lan, downloads, backup, export, storage
         case resume, haptics, about
     }
 
@@ -1805,7 +1818,8 @@ struct SettingsSearch {
         .rss: "书源与探索 RSS 订阅 订阅源 订阅管理 导入订阅 搜索与订阅",
         .debugger: "书源与探索 书源调试器 规则 调试 日志 测试书源",
         .wifi: "传输与数据 WiFi传书与字体 WiFi传输与字体 WiFi传字体 书籍传输 无线传输 无线传书 传书 传字体 导入字体 数据管理",
-        .lan: "传输与数据 局域网阅读 LAN 局域网传输 局域网共享 数据管理",
+        .lan: "传输与数据 局域网阅读 LAN 局域网传输 局域网共享 局域网漫画 数据管理",
+        .downloads: "传输与数据 下载管理 离线下载 小说下载 漫画下载 缓存管理",
         .backup: "传输与数据 备份与同步 云端备份 本地备份 导入 导出 从文件恢复 恢复备份 iCloud WebDAV 自动备份 备份间隔 服务器 配置 账号 密码 备份记录 恢复历史 备份范围 多设备同步 重置设置与数据 恢复默认设置 清空全部本机数据 清除数据 数据管理",
         .export: "传输与数据 书架批量导出 整书导出 TXT EPUB 导出书籍 数据管理",
         .storage: "传输与数据 存储与缓存管理 存储空间 临时缓存 封面缓存 朗读音频缓存 正文缓存 章节正文 正文图片 漫画图片 离线下载 清理搜索历史 全部清理 一键清理 清空缓存 数据管理",

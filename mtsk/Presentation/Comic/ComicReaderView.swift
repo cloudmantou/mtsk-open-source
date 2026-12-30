@@ -40,6 +40,7 @@ struct ComicBatchCacheState {
     @Environment(\.colorScheme) private var inheritedColorScheme
     @Environment(\.readerSystemColorScheme) private var readerSystemColorScheme
     @Environment(\.appRootColorScheme) private var appRootColorScheme
+    @Environment(\.scenePhase) private var scenePhase
 
     /// 书名（参考顶栏标题）。
     let bookTitle: String
@@ -55,6 +56,10 @@ struct ComicBatchCacheState {
     @State private var panelState = ReaderPanelTransitionState<ComicPanel>()
     @State private var panelNavigation = ReaderPanelNavigation<ComicPanel>()
     @State private var panelContentDirection = ReaderPanelNavigation<ComicPanel>.Direction.replace
+    /// 漫画阅读设置面板的分页：主面板与三个二级页，二级页的返回标题栏画在面板外壳上。
+    @State private var settingsPage: ComicSettingsPage = .main
+    /// 与文字阅读器共用的亮度控制器：漫画阅读同样支持亮度调节与跟随系统。
+    @StateObject private var brightnessController = ReaderBrightnessController()
     /// 与在线 / 本地阅读器共用同一份阅读偏好（常亮、隐藏小横条等底部沉浸开关）。
     @StateObject private var readerPreferences = ReaderPreferencesStore()
     @AppStorage(ReaderTimedKeepScreenOn.storageKey) private var keepScreenOnMinutes = 0
@@ -290,12 +295,17 @@ struct ComicBatchCacheState {
         .onAppear {
             didRequestReaderExit = false
             syncPageTurn()
+            brightnessController.activate()
             viewModel.scheduleReadAhead()
         }
         .onDisappear {
             swipeGestureFeedback.updateHint(nil)
+            brightnessController.deactivate()
             viewModel.cancelImagePrefetch()
         }
+        .modifier(ComicChangeModifier(value: scenePhase) {
+            brightnessController.handleScenePhaseChange(scenePhase)
+        })
         .modifier(ComicChangeModifier(value: settings.prefetchingEnabled) {
             viewModel.scheduleReadAhead()
         })
@@ -542,10 +552,18 @@ struct ComicBatchCacheState {
 
     private func panelShell(for panel: ComicPanel) -> some View {
         let layout = ReaderBottomBarLayout()
+        let isSettingsSubpage = panel == .settings && settingsPage != .main
+        // 二级页的返回按钮画在面板外壳标题栏上，主面板不传。
+        let backTitle: String? = isSettingsSubpage ? "设置" : nil
+        let backAction: (() -> Void)? = isSettingsSubpage ? { navigateSettings(to: .main) } : nil
         return ReaderPanelShell(
-            title: panel.title,
+            title: panel == .settings ? settingsPage.title : panel.title,
+            backTitle: backTitle,
+            onBack: backAction,
             onClose: { closeActivePanel() },
             idealContentHeight: idealContentHeight(for: panel),
+            // 设置面板按各页实际内容收束高度：主面板与三个二级页各自贴底，留白只在内容里。
+            fitsContentHeight: panel == .settings,
             isVisible: isRenderedPanelVisible,
             reduceMotion: reduceMotion,
             horizontalInsets: viewportSafeAreaInsets,
@@ -556,7 +574,7 @@ struct ComicBatchCacheState {
             contentAccessibilityIdentifier: "comic.panel.content"
         ) {
             panelContent(panel)
-                .id(panel.id)
+                .id(panelContentID(for: panel))
                 .transition(panelContentTransition)
         }
     }
@@ -582,7 +600,17 @@ struct ComicBatchCacheState {
         case .cache:
             cachePanelContent
         case .settings:
-            ComicReaderSettingsPanel(settings: settings)
+            ComicReaderSettingsPanel(
+                settings: settings,
+                page: settingsPage,
+                onNavigate: { navigateSettings(to: $0) },
+                chapterPreviewText: viewModel.progressText(),
+                showsBrightnessControl: true,
+                brightness: brightnessController.displayedBrightness,
+                followsSystemBrightness: brightnessController.followsSystemBrightness,
+                onBrightnessChange: { brightnessController.setManualBrightness($0) },
+                onFollowsSystemBrightnessChange: { brightnessController.setFollowsSystemBrightness($0) }
+            )
         case .more:
             morePanelContent
         }
@@ -596,7 +624,8 @@ struct ComicBatchCacheState {
         case .cache:
             return 164
         case .settings:
-            return 680
+            // 仅作实测前与出场过渡的兜底：真正高度由 fitsContentHeight 按各页内容分配。
+            return 420
         case .more:
             var rows = 2 // 刷新当前章 + 批量缓存
             if onAddToBookshelf != nil, !isInBookshelf { rows += 1 }
@@ -645,31 +674,11 @@ struct ComicBatchCacheState {
                 pageTurnOptionRow(mode)
             }
             ReaderSettingsDivider()
-            reversePageTurnRow
+            ComicReversePageTurnRow(settings: settings)
         }
         .padding(.vertical, 4)
         .frame(maxWidth: .infinity)
         .background(ReaderSettingsStyle.panelBackground)
-    }
-
-    /// 反转方向作用于平移与卡片；上下滚动时保留原值但禁用开关。
-    private var reversePageTurnRow: some View {
-        let isEnabled = settings.pageTurn.supportsDirectionReversal
-        return HStack(spacing: 12) {
-            Text("反转翻页方向")
-                .appChromeFont(size: 15, weight: .medium)
-                .foregroundStyle(ReadingChromeStyle.onChrome(isEnabled ? 0.9 : 0.48))
-            Spacer(minLength: 8)
-            Toggle("反转翻页方向", isOn: $settings.reversePageTurnDirection)
-                .labelsHidden()
-                .toggleStyle(.switch)
-                .tint(ReaderSettingsStyle.accent)
-                .disabled(!isEnabled)
-                .accessibilityIdentifier("comic.pageTurn.reverseDirection")
-        }
-        .padding(.horizontal, AppSpacing.large)
-        .padding(.vertical, 10)
-        .frame(minHeight: 46)
     }
 
     private func pageTurnOptionRow(_ mode: ComicPageTurnMode) -> some View {
@@ -762,11 +771,27 @@ struct ComicBatchCacheState {
     }
 
     private func openPanel(_ panel: ComicPanel) {
+        if panel == .settings {
+            settingsPage = .main
+        }
         panelContentDirection = panelNavigation.open(panel, asDetail: false)
         let animation = panelState.openingAnimation(reduceMotion: reduceMotion, isFullScreen: false)
         withAnimation(animation) {
             panelState.applyOpen(panel)
         }
+    }
+
+    /// 设置面板内的分页导航：进入二级页向前、返回主面板向后，沿用面板内容的左右滑移。
+    private func navigateSettings(to page: ComicSettingsPage) {
+        guard settingsPage != page else { return }
+        panelContentDirection = page == .main ? .backward : .forward
+        withAnimation(readerChromeAnimation) {
+            settingsPage = page
+        }
+    }
+
+    private func panelContentID(for panel: ComicPanel) -> String {
+        panel == .settings ? "\(panel.id).\(settingsPage.rawValue)" : panel.id
     }
 
     private func togglePanel(_ panel: ComicPanel) {

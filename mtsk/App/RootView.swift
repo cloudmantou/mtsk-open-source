@@ -746,7 +746,7 @@ struct RootView: View {
                             }
                             .rootRouteDestination(route: $navigationCoordinator.route) { route in
                                 switch route {
-                                case .siteManager, .readingHistory, .lanReading, .wifiTransfer, .shelfGroups, .drawerMenuEditor:
+                                case .siteManager, .readingHistory, .lanReading, .wifiTransfer, .shelfGroups, .drawerMenuEditor, .downloadManagement:
                                     libraryToolDestination(route)
                                 case .sourceDetail(let alias):
                                     sourceDetailDestination(alias: alias)
@@ -781,7 +781,6 @@ struct RootView: View {
                     AnnouncementPage()
                 case .about:
                     AboutPage()
-
                 case .search(let query, let scopeID):
                     searchRouteView(query: query, scopeID: scopeID)
                 case .discoverSourcePicker:
@@ -2021,6 +2020,8 @@ struct RootView: View {
         case .siteManager:
             SiteManagerReplicaView(viewModel: sourceLibraryViewModel)
                 .appContainerEnvironment(container)
+        case .downloadManagement(let book):
+            downloadManagementRouteView(book: book)
         case .readingHistory:
             makeReadingHistoryView()
         case .lanReading:
@@ -2289,6 +2290,8 @@ struct RootView: View {
             navigationCoordinator.present(.readingStats)
         case .cacheManagement:
             navigationCoordinator.present(.meDestination(.cacheManagement))
+        case .downloadManagement:
+            navigationCoordinator.present(.downloadManagement())
         case .themeManager:
             navigationCoordinator.present(.meExtra(.themeManager))
         }
@@ -3250,6 +3253,20 @@ struct RootView: View {
         )
     }
 
+    @ViewBuilder
+    private func downloadManagementRouteView(book: DownloadManagementBook?) -> some View {
+        if let book {
+            DownloadManagementBookView(service: container.downloadManagement, book: book)
+        } else {
+            DownloadManagementView(service: container.downloadManagement, pushBook: pathDrivenDownloadBookPush)
+        }
+    }
+
+    private var pathDrivenDownloadBookPush: ((DownloadManagementBook) -> Void)? {
+        guard RootNavigationMechanism.usesPathDrivenStack else { return nil }
+        return { navigationCoordinator.push(.downloadManagement(book: $0)) }
+    }
+
     private func makeBookDetailView(
         _ item: SearchBookItem,
         preferredBookID: String? = nil,
@@ -3282,7 +3299,8 @@ struct RootView: View {
                 AnyView(makeAuthorSearchView(author: author))
             },
             allowsRootFullScreenBack: allowsRootFullScreenBack,
-            presentsReadersFullScreen: presentsReadersFullScreen
+            presentsReadersFullScreen: presentsReadersFullScreen,
+            pushDownloadBook: presentsReadersFullScreen ? nil : pathDrivenDownloadBookPush
         )
     }
 
