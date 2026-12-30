@@ -917,7 +917,6 @@ struct TTSConfigSettingsView: View {
         }
     }
 
-    /// 草稿连接测试（MiMo/系统语音；自定义模型保存后首次播放验证）。
     /// loginUi 预设音色（如 MiMo 的 p1()/p2()）选中后执行对应 action 并落盘。
     private func selectLoginUIVoice(_ voiceID: String, for profile: TTSProviderProfile) {
         let environment = container.environment
@@ -925,8 +924,9 @@ struct TTSConfigSettingsView: View {
             do {
                 let provider = HTTPTTSProvider(profile: profile, environment: environment)
                 let label = try await provider.selectLoginUIVoiceSerialized(voiceID) ?? voiceID
-                var updated = store.profiles.first(where: { $0.id == profile.id }) ?? profile
-                guard updated.voice != label else { return }
+                // 等待期间用户可能已经删除该语音包，不能用旧副本重新创建。
+                guard var updated = store.profiles.first(where: { $0.id == profile.id }),
+                      updated.voice != label else { return }
                 updated.voice = label
                 store.updateVoicePackProfile(updated)
             } catch {
@@ -936,6 +936,7 @@ struct TTSConfigSettingsView: View {
         }
     }
 
+    /// 草稿连接测试（MiMo/系统语音；自定义模型保存后首次播放验证）。
     private func testDraftConnection() {
         if !draftOfficial && draftKind != .system && !allowsCustomThirdParty {
             paywallFeature = .customThirdPartyTTS
