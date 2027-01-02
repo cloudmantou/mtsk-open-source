@@ -2198,13 +2198,10 @@ final class ReaderStore: ObservableObject {
             applyMergedState: { [weak self] candidates, unmatched in
                 guard let self else { return }
                 self.availableSources = candidates
-                let prev = self.sourceSearchProgress
-                self.sourceSearchProgress = CandidateSearchProgress(
+                self.sourceSearchProgress = .replacingMerged(
                     candidates: candidates,
-                    completedSources: prev?.completedSources ?? 0,
-                    failedSources: prev?.failedSources ?? 0,
-                    snapshotDate: prev?.snapshotDate,
-                    unmatchedSources: unmatched
+                    unmatched: unmatched,
+                    from: self.sourceSearchProgress
                 )
             },
             onRetryingChanged: { [weak self] retrying in
@@ -2215,19 +2212,11 @@ final class ReaderStore: ObservableObject {
 
     private func applyCandidateProgress(_ progress: CandidateSearchProgress, searchID: UUID) {
         guard sourceSearchID == searchID else { return }
-        let filteredCandidates = progress.candidates.filter { !sessionDisabledSourceIDs.contains($0.sourceID) }
-        let filteredUnmatched = progress.unmatchedSources.filter { !sessionDisabledSourceIDs.contains($0.sourceID) }
-        let filteredProgress = CandidateSearchProgress(
-            candidates: filteredCandidates,
-            completedSources: progress.completedSources,
-            failedSources: progress.failedSources,
-            snapshotDate: progress.snapshotDate,
-            unmatchedSources: filteredUnmatched
-        )
+        let filteredProgress = progress.filtering(disabledSourceIDs: sessionDisabledSourceIDs)
         sourceSearchProgress = filteredProgress
         // 不用空结果覆盖已有候选（缓存命中回调、尚无匹配时）。
-        if !filteredCandidates.isEmpty || availableSources.isEmpty {
-            availableSources = filteredCandidates
+        if !filteredProgress.candidates.isEmpty || availableSources.isEmpty {
+            availableSources = filteredProgress.candidates
         }
     }
 

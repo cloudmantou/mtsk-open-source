@@ -617,7 +617,8 @@ struct SearchBooksUseCase {
         /// （sufficient）不登记——那不是慢的证据。
         var deadlineSlowSources: [(candidate: SearchSourceCandidate, elapsed: TimeInterval)] = []
 
-        try await withThrowingTaskGroup(of: SearchExecutionResult.self) { group in
+        do {
+            try await withThrowingTaskGroup(of: SearchExecutionResult.self) { group in
             var nextIndex = 0
             // 在飞登记（仅推荐预算时）：index → 候选与开跑时刻。
             // 只在任务组父任务里读写（enqueue/收结果同线程），子任务不碰。
@@ -918,6 +919,14 @@ struct SearchBooksUseCase {
                     }
                 }
             }
+        }
+        } catch is CancellationError {
+            // 用户停止或重搜中断时，若本轮已有其他源成功（非断网），仍将已回报的失败/超时源记入健康账，
+            // 避免问题坏源在下次「重新搜索」时继续排在最前面拖死队列。
+            if searchPage == 1, hasAnySuccess, !allReports.isEmpty {
+                healthStore?.record(reports: allReports)
+            }
+            throw CancellationError()
         }
         try Task.checkCancellation()
 

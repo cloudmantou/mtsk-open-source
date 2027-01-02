@@ -94,12 +94,11 @@ struct SourceSwitchPage: View {
     }
 
     private var progressText: String {
-        if let date = progress?.snapshotDate {
-            let time = date.formatted(date: .abbreviated, time: .shortened)
-            return isLoading ? String(localized: "上次搜索 \(time) · 正在刷新") : String(localized: "上次搜索 \(time)")
-        }
-        guard let progress, progress.completedSources > 0 else { return "正在搜索书源…" }
-        return "已搜索 \(progress.completedSources) 个书源，找到 \(sources.count) 个匹配"
+        CandidateSearchProgress.statusText(
+            progress: progress,
+            foundCount: sources.count,
+            isLoading: isLoading
+        )
     }
 
     var body: some View {
@@ -262,12 +261,11 @@ struct SourceSwitchPage: View {
     // MARK: - 新版「纸墨」
 
     private var inkHeaderSubtitle: String {
-        if progress?.snapshotDate != nil { return progressText }
-        if isLoading {
-            guard let progress, progress.completedSources > 0 else { return "正在搜索…" }
-            return "已搜 \(progress.completedSources) 源 · \(sources.count) 个候选"
-        }
-        return sources.isEmpty ? "暂无候选" : "\(sources.count) 个候选"
+        CandidateSearchProgress.compactStatusText(
+            progress: progress,
+            foundCount: sources.count,
+            isLoading: isLoading
+        )
     }
 
     private var inkBody: some View {

@@ -94,13 +94,87 @@ struct SingleSourceRetryResult: Sendable {
     let wasCancelled: Bool
 }
 
-/// 换源候选搜索进度。`completedSources` 是已返回（成功或失败）的书源数。
+/// 换源候选搜索进度。`completedSources` 是已返回（成功或失败）的书源数，`totalSources` 为本轮计划搜索的启用书源总数。
 struct CandidateSearchProgress: Equatable, Sendable {
     let candidates: [AlternativeSource]
     let completedSources: Int
     let failedSources: Int
     var snapshotDate: Date? = nil
     var unmatchedSources: [UnmatchedSwitchSource] = []
+    var totalSources: Int = 0
+
+    func filtering(disabledSourceIDs: Set<String>) -> CandidateSearchProgress {
+        guard !disabledSourceIDs.isEmpty else { return self }
+        return CandidateSearchProgress(
+            candidates: candidates.filter { !disabledSourceIDs.contains($0.sourceID) },
+            completedSources: completedSources,
+            failedSources: failedSources,
+            snapshotDate: snapshotDate,
+            unmatchedSources: unmatchedSources.filter { !disabledSourceIDs.contains($0.sourceID) },
+            totalSources: totalSources
+        )
+    }
+
+    static func replacingMerged(
+        candidates: [AlternativeSource],
+        unmatched: [UnmatchedSwitchSource],
+        from previous: CandidateSearchProgress?
+    ) -> CandidateSearchProgress {
+        CandidateSearchProgress(
+            candidates: candidates,
+            completedSources: previous?.completedSources ?? 0,
+            failedSources: previous?.failedSources ?? 0,
+            snapshotDate: previous?.snapshotDate,
+            unmatchedSources: unmatched,
+            totalSources: previous?.totalSources ?? 0
+        )
+    }
+
+    static func statusText(
+        progress: CandidateSearchProgress?,
+        foundCount: Int,
+        isLoading: Bool
+    ) -> String {
+        if let date = progress?.snapshotDate {
+            let time = date.formatted(date: .abbreviated, time: .shortened)
+            return isLoading ? String(localized: "上次搜索 \(time) · 正在刷新") : String(localized: "上次搜索 \(time)")
+        }
+        guard let progress else { return "正在搜索书源…" }
+        if progress.completedSources > 0 {
+            if progress.totalSources > 0 {
+                return "已搜索 \(progress.completedSources)/\(progress.totalSources) 个书源，找到 \(foundCount) 个匹配"
+            }
+            return "已搜索 \(progress.completedSources) 个书源，找到 \(foundCount) 个匹配"
+        }
+        if progress.totalSources > 0 {
+            return "正在搜索 \(progress.totalSources) 个书源…"
+        }
+        return "正在搜索书源…"
+    }
+
+    static func compactStatusText(
+        progress: CandidateSearchProgress?,
+        foundCount: Int,
+        isLoading: Bool
+    ) -> String {
+        if progress?.snapshotDate != nil {
+            return statusText(progress: progress, foundCount: foundCount, isLoading: isLoading)
+        }
+        if isLoading {
+            guard let progress else { return "正在搜索…" }
+            if progress.completedSources > 0 {
+                if progress.totalSources > 0 {
+                    return "已搜 \(progress.completedSources)/\(progress.totalSources) 源 · \(foundCount) 个候选"
+                }
+                return "已搜 \(progress.completedSources) 源 · \(foundCount) 个候选"
+            }
+            if progress.totalSources > 0 {
+                return "正在搜 \(progress.totalSources) 源…"
+            }
+            return "正在搜索…"
+        }
+        return foundCount == 0 ? "暂无候选" : "\(foundCount) 个候选"
+    }
 }
 
 extension SwitchBookSourceUseCaseProtocol {
@@ -319,6 +393,8 @@ private final class CandidateProgressObserver: SearchProgressObserver, @unchecke
     private let sourceURLByID: [String: String]
     private let customOrderByID: [String: Int]
     private let onProgress: @Sendable (CandidateSearchProgress) -> Void
+    private let lock = NSLock()
+    private var targetSourceCount = 0
 
     init(
         title: String,
@@ -338,9 +414,24 @@ private final class CandidateProgressObserver: SearchProgressObserver, @unchecke
         self.onProgress = onProgress
     }
 
+    func searchStarted(targetSourceCount count: Int) async {
+        lock.lock()
+        targetSourceCount = max(0, count)
+        lock.unlock()
+        onProgress(CandidateSearchProgress(
+            candidates: [],
+            completedSources: 0,
+            failedSources: 0,
+            totalSources: max(0, count)
+        ))
+    }
+
     func searchProgressUpdated(_ items: [SearchBookItem], reports: [SourceRunReport]) async {}
 
     func searchProgressUpdated(_ items: [SearchBookItem], rawItems: [SearchBookItem], reports: [SourceRunReport]) async {
+        lock.lock()
+        let total = targetSourceCount
+        lock.unlock()
         let candidates = makeAlternativeSources(
             from: rawItems,
             currentSourceID: currentSourceID,
@@ -360,7 +451,8 @@ private final class CandidateProgressObserver: SearchProgressObserver, @unchecke
             candidates: candidates,
             completedSources: reports.count,
             failedSources: reports.filter(isSourceFailureReport).count,
-            unmatchedSources: unmatched
+            unmatchedSources: unmatched,
+            totalSources: max(total, reports.count)
         ))
     }
 
@@ -588,7 +680,8 @@ struct SwitchBookSourceUseCase: SwitchBookSourceUseCaseProtocol {
                 completedSources: completedSources,
                 failedSources: failedSources,
                 snapshotDate: snapshot.savedAt,
-                unmatchedSources: deduplicatedUnmatched
+                unmatchedSources: deduplicatedUnmatched,
+                totalSources: max(response.targetSourceCount, completedSources)
             ))
             return snapshot.candidates
         }
@@ -602,7 +695,8 @@ struct SwitchBookSourceUseCase: SwitchBookSourceUseCaseProtocol {
             candidates: candidates,
             completedSources: completedSources,
             failedSources: failedSources,
-            unmatchedSources: unmatchedSources
+            unmatchedSources: unmatchedSources,
+            totalSources: max(response.targetSourceCount, completedSources)
         ))
         candidates = await enrichMissingLatestChapterTitles(
             for: candidates,
@@ -610,6 +704,7 @@ struct SwitchBookSourceUseCase: SwitchBookSourceUseCaseProtocol {
             searchAuthor: author,
             completedSources: completedSources,
             failedSources: failedSources,
+            totalSources: max(response.targetSourceCount, completedSources),
             unmatchedSources: unmatchedSources,
             onProgress: onProgress
         )
@@ -1279,6 +1374,7 @@ struct SwitchBookSourceUseCase: SwitchBookSourceUseCaseProtocol {
         searchAuthor: String?,
         completedSources: Int,
         failedSources: Int,
+        totalSources: Int,
         unmatchedSources: [UnmatchedSwitchSource],
         onProgress: @escaping @Sendable (CandidateSearchProgress) -> Void
     ) async -> [AlternativeSource] {
@@ -1323,7 +1419,8 @@ struct SwitchBookSourceUseCase: SwitchBookSourceUseCaseProtocol {
                         candidates: enriched,
                         completedSources: completedSources,
                         failedSources: failedSources,
-                        unmatchedSources: unmatchedSources
+                        unmatchedSources: unmatchedSources,
+                        totalSources: totalSources
                     ))
                 }
             }

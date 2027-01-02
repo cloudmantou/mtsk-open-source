@@ -1261,22 +1261,14 @@ final class BookDetailViewModel: ObservableObject {
                 forceRefresh: forceRefresh,
                 onProgress: { [weak self] progress in
                     guard let self, self.sourceSearchID == searchID else { return }
-                    let filteredCandidates = progress.candidates.filter { !self.sessionDisabledSourceIDs.contains($0.sourceID) }
-                    let filteredUnmatched = progress.unmatchedSources.filter { !self.sessionDisabledSourceIDs.contains($0.sourceID) }
-                    let filteredProgress = CandidateSearchProgress(
-                        candidates: filteredCandidates,
-                        completedSources: progress.completedSources,
-                        failedSources: progress.failedSources,
-                        snapshotDate: progress.snapshotDate,
-                        unmatchedSources: filteredUnmatched
-                    )
-                    if !perfFirstLogged, !filteredCandidates.isEmpty {
+                    let filteredProgress = progress.filtering(disabledSourceIDs: self.sessionDisabledSourceIDs)
+                    if !perfFirstLogged, !filteredProgress.candidates.isEmpty {
                         perfFirstLogged = true
                         PerfTrace.mark("switch.first", "ms=\(PerfTrace.elapsedMs(since: perfStart)) completed=\(filteredProgress.completedSources) from=detail")
                     }
                     self.sourceSearchProgress = filteredProgress
-                    if !filteredCandidates.isEmpty || self.availableSources.isEmpty {
-                        self.availableSources = filteredCandidates
+                    if !filteredProgress.candidates.isEmpty || self.availableSources.isEmpty {
+                        self.availableSources = filteredProgress.candidates
                     }
                 }
             )
@@ -1324,13 +1316,10 @@ final class BookDetailViewModel: ObservableObject {
             applyMergedState: { [weak self] candidates, unmatched in
                 guard let self else { return }
                 self.availableSources = candidates
-                let prev = self.sourceSearchProgress
-                self.sourceSearchProgress = CandidateSearchProgress(
+                self.sourceSearchProgress = .replacingMerged(
                     candidates: candidates,
-                    completedSources: prev?.completedSources ?? 0,
-                    failedSources: prev?.failedSources ?? 0,
-                    snapshotDate: prev?.snapshotDate,
-                    unmatchedSources: unmatched
+                    unmatched: unmatched,
+                    from: self.sourceSearchProgress
                 )
             },
             onRetryingChanged: { [weak self] retrying in

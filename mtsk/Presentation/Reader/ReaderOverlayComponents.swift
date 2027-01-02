@@ -1008,15 +1008,11 @@ struct ReaderSourceSwitchPanelContent: View {
     @State private var expandsUnmatchedSources = false
 
     private var sourceSearchProgressText: String {
-        if let date = searchProgress?.snapshotDate {
-            let time = date.formatted(date: .abbreviated, time: .shortened)
-            return isLoadingSources ? String(localized: "上次搜索 \(time) · 正在刷新") : String(localized: "上次搜索 \(time)")
-        }
-        let found = availableSources.count
-        guard let progress = searchProgress, progress.completedSources > 0 else {
-            return "正在搜索书源…"
-        }
-        return "已搜索 \(progress.completedSources) 个书源，找到 \(found) 个匹配"
+        CandidateSearchProgress.statusText(
+            progress: searchProgress,
+            foundCount: availableSources.count,
+            isLoading: isLoadingSources
+        )
     }
 
     var body: some View {

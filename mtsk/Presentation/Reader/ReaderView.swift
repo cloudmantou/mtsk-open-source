@@ -4038,6 +4038,9 @@ private struct ReaderScreen: View {
                 sourceSwitchTask?.cancel()
             },
             onReload: {
+                sourceSearchLaunchTask?.cancel()
+                sourceSearchLaunchTask = nil
+                isPreparingSourceSwitchSearch = false
                 Task {
                     await viewModel.loadAlternativeSources(forceRefresh: true)
                 }
@@ -6098,6 +6101,9 @@ private struct ReaderScreen: View {
         sourceSearchLaunchTask?.cancel()
         sourceSearchLaunchTask = nil
         isPreparingSourceSwitchSearch = false
+        if closingPanel == .sourceSwitch {
+            viewModel.cancelAlternativeSourceSearch()
+        }
         let animation = panelState.closingAnimation(reduceMotion: reduceMotion, isFullScreen: false)
         var transition = 0
         withAnimation(animation) {
@@ -6203,6 +6209,9 @@ private struct ReaderScreen: View {
         sourceSearchLaunchTask?.cancel()
         sourceSearchLaunchTask = nil
         isPreparingSourceSwitchSearch = false
+        if closingPanel == .sourceSwitch {
+            viewModel.cancelAlternativeSourceSearch()
+        }
         ReaderPerformance.event("PanelClose")
         readerPreferences.setTypographyEditing(false)
         let animation = panelState.closingAnimation(reduceMotion: reduceMotion, isFullScreen: false)

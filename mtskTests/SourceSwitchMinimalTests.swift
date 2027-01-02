@@ -958,4 +958,82 @@ private extension SourceSwitchMinimalTests {
         )
     }
 
+    func testCandidateSearchProgressStatusTextFilteringMergingAndCancelledSearchHealthAccounting() async throws {
+        // 1. CandidateSearchProgress 文案与过滤/合并
+        let initial = CandidateSearchProgress(candidates: [], completedSources: 0, failedSources: 0, totalSources: 12)
+        XCTAssertEqual(
+            CandidateSearchProgress.statusText(progress: initial, foundCount: 0, isLoading: true),
+            "正在搜索 12 个书源…"
+        )
+        XCTAssertEqual(
+            CandidateSearchProgress.compactStatusText(progress: initial, foundCount: 0, isLoading: true),
+            "正在搜 12 源…"
+        )
+
+        let mid = CandidateSearchProgress(
+            candidates: [],
+            completedSources: 4,
+            failedSources: 1,
+            unmatchedSources: [
+                UnmatchedSwitchSource(sourceID: "bad-1", sourceName: "坏源", failed: true),
+                UnmatchedSwitchSource(sourceID: "keep-1", sourceName: "留源", failed: false)
+            ],
+            totalSources: 12
+        )
+        XCTAssertEqual(
+            CandidateSearchProgress.statusText(progress: mid, foundCount: 2, isLoading: true),
+            "已搜索 4/12 个书源，找到 2 个匹配"
+        )
+        XCTAssertEqual(
+            CandidateSearchProgress.compactStatusText(progress: mid, foundCount: 2, isLoading: true),
+            "已搜 4/12 源 · 2 个候选"
+        )
+        let filtered = mid.filtering(disabledSourceIDs: ["bad-1"])
+        XCTAssertEqual(filtered.unmatchedSources.map(\.sourceID), ["keep-1"])
+        XCTAssertEqual(filtered.totalSources, 12)
+
+        let merged = CandidateSearchProgress.replacingMerged(candidates: [], unmatched: [], from: mid)
+        XCTAssertEqual(merged.completedSources, 4)
+        XCTAssertEqual(merged.totalSources, 12)
+
+        // 2. 搜索中途取消（本轮已有其他源成功，证明非断网）仍将已失败坏源记入健康账。
+        let suite = "search-cancel-health-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let healthStore = SourceSearchHealthStore(defaults: defaults)
+
+        let goodSource = Self.makeSource(alias: "good-1", name: "正常源", sourceURL: "https://good.example")
+        let badSource = Self.makeSource(alias: "bad-1", name: "失败源", sourceURL: "https://bad.example")
+        let slowSource = Self.makeSource(alias: "slow-1", name: "卡死源", sourceURL: "https://slow.example")
+        let repo = MinimalSourceRepo(sources: [goodSource, badSource, slowSource])
+        let gate = MinimalSearchGate()
+        await gate.configure("good-1", behavior: .success(title: "测试书", author: "作者"))
+        await gate.configure("bad-1", behavior: .failure(SearchSourceTimeoutError(seconds: 8)))
+        await gate.configure("slow-1", behavior: .gatedSuccess(title: "慢书", author: "作者"))
+
+        let searchUseCase = SearchBooksUseCase(
+            environment: .default,
+            sourceRepository: repo,
+            runner: MinimalRunner(gate: gate, stageStub: nil),
+            userDefaults: defaults,
+            healthStore: healthStore
+        )
+
+        let searchTask = Task {
+            try await searchUseCase.execute(keyword: "测试书", scope: .all)
+        }
+        try await gate.waitUntilStarted("slow-1")
+        // 等快源和坏源先完成进入 allReports，再由用户主动取消搜索。
+        try await Task.sleep(nanoseconds: 120_000_000)
+        searchTask.cancel()
+        await gate.resume("slow-1")
+        do {
+            _ = try await searchTask.value
+            XCTFail("取消的搜索应抛出 CancellationError")
+        } catch is CancellationError {}
+
+        XCTAssertEqual(healthStore.consecutiveFailures(alias: "bad-1"), 1, "已有源成功时被用户中断的搜索仍应记入已失败坏源")
+        XCTAssertEqual(healthStore.consecutiveFailures(alias: "good-1"), 0)
+    }
+
 }
