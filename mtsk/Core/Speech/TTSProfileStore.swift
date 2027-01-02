@@ -409,6 +409,7 @@ final class TTSProfileStore: ObservableObject {
     }
 
     private func installConfigTransferObservers() {
+        // Core 层不直接依赖 Presentation/ConfigTransferService，沿用协议通知名与 userInfo 键。
         let importObserver = NotificationCenter.default.addObserver(
             forName: Notification.Name("mtsk.configuration.didImport"),
             object: nil,
@@ -552,14 +553,18 @@ final class TTSProfileStore: ObservableObject {
 
         // 2. 迁移旧版系统音调 tr_speechPitch (0.5...2.0) -> 系统语音 profile.synthesisOptions.pitch。
         var migratedPitch: Double = 1.0
-        if restoredKeys?.contains(Key.legacySpeechPitch) != false,
-           let rawPitch = defaults.object(forKey: Key.legacySpeechPitch) as? Double, rawPitch.isFinite {
-            let clampedPitch = min(max(rawPitch, 0.5), 2.0)
-            migratedPitch = clampedPitch
-            if let systemIndex = profiles.firstIndex(where: { $0.kind == .system }),
-               restoredKeys != nil || (abs(clampedPitch - 1.0) > 0.005 &&
-                   profiles[systemIndex].synthesisOptions.pitch == nil) {
-                profiles[systemIndex].synthesisOptions.pitch = clampedPitch
+        if restoredKeys?.contains(Key.legacySpeechPitch) != false {
+            if let rawPitch = defaults.object(forKey: Key.legacySpeechPitch) as? Double, rawPitch.isFinite {
+                let clampedPitch = min(max(rawPitch, 0.5), 2.0)
+                migratedPitch = clampedPitch
+                if let systemIndex = profiles.firstIndex(where: { $0.kind == .system }),
+                   restoredKeys != nil || (abs(clampedPitch - 1.0) > 0.005 &&
+                       profiles[systemIndex].synthesisOptions.pitch == nil) {
+                    profiles[systemIndex].synthesisOptions.pitch = clampedPitch
+                }
+            } else if restoredKeys != nil,
+                      let systemIndex = profiles.firstIndex(where: { $0.kind == .system }) {
+                profiles[systemIndex].synthesisOptions.pitch = nil
             }
         }
 

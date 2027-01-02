@@ -180,7 +180,7 @@ final class ReadAloudSessionStore: ObservableObject {
     /// 配置导入 / 撤销 / 重置后从 `userDefaults` 重载播放倍速（缺键回退 1.0，不反向写盘）。
     func reloadPlaybackRateFromDefaults() {
         let savedRate = userDefaults.float(forKey: StoreKey.playbackRate)
-        let resolvedRate: Float = savedRate > 0.1 ? savedRate : 1.0
+        let resolvedRate: Float = (savedRate.isFinite && savedRate > 0.1) ? min(max(savedRate, 0.5), 2.0) : 1.0
         guard playbackRate != resolvedRate else { return }
         suppressPlaybackRatePersist = true
         defer { suppressPlaybackRatePersist = false }
@@ -1120,7 +1120,7 @@ final class ReadAloudSessionStore: ObservableObject {
             ?? (playbackController == nil ? .shared : PlaybackOwnership(notificationCenter: NotificationCenter()))
         self.playbackController = playbackController ?? AudioPlaybackController()
         let savedRate = userDefaults.float(forKey: StoreKey.playbackRate)
-        self.playbackRate = savedRate > 0.1 ? savedRate : 1.0
+        self.playbackRate = (savedRate.isFinite && savedRate > 0.1) ? min(max(savedRate, 0.5), 2.0) : 1.0
         setupPlaybackControllerCallbacks()
         self.playbackOwnership.registerRemoteCommands(for: playbackClaim) { [weak self] command in
             self?.playbackController.onRemoteCommand?(command)
@@ -1179,6 +1179,7 @@ final class ReadAloudSessionStore: ObservableObject {
                 await self?.persistPositionForBackground()
             }
         }
+        // Core 层不直接依赖 Presentation/ConfigTransferService，沿用协议通知名与 userInfo 键。
         let reloadRateOnConfigChange: @Sendable (Notification) -> Void = { [weak self] notification in
             let targetDefaults = notification.userInfo?["defaults"] as? UserDefaults
             MainActor.assumeIsolated {

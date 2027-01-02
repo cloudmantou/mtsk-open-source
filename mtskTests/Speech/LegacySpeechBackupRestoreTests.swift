@@ -261,4 +261,67 @@ struct LegacySpeechBackupRestoreTests {
         #expect(temp.defaults.object(forKey: "com.mtsk.tts.enable_prefetch.v1") == nil)
         #expect(temp.defaults.object(forKey: "com.mtsk.tts.max_cache_size.v1") == nil)
     }
+
+    @Test func legacySpeechOnlyPackageUndoRevertsDerivedPlaybackRateAndSystemPitchAndClampsOutOfRangeRate() throws {
+        let temp = try #require(TTSRefactorFixtures.TemporaryUserDefaults(prefix: "v2-tts-legacy-undo"))
+        defer { temp.cleanup() }
+        let cache = TTSRefactorFixtures.makeTemporaryAudioCache()
+        defer { cache.cleanup() }
+        let credentials = TTSRefactorFixtures.InMemoryCredentialStore()
+        let consent = CloudTTSConsentStore(defaults: temp.defaults)
+        let quota = TTSRefactorFixtures.makeQuotaStore(defaults: temp.defaults, secureStore: credentials)
+
+        let store = TTSProfileStore(
+            defaults: temp.defaults,
+            premiumGateProvider: { nil },
+            secureStore: credentials,
+            consentStore: consent,
+            officialServiceConfiguredProvider: { false }
+        )
+        let session = ReadAloudSessionStore(
+            playbackController: RecordingPlaybackController(),
+            playbackOwnership: PlaybackOwnership(notificationCenter: NotificationCenter()),
+            audioCache: cache.cache,
+            quotaStore: quota,
+            premiumGateProvider: { nil },
+            directorFeatureFlagProvider: { .disabled },
+            providerFactory: { _ in ControlledTTSProvider() },
+            officialServiceConfiguredProvider: { false },
+            profilesProvider: { [weak store] in store?.profiles ?? [.defaultSystem] },
+            secureStore: credentials,
+            consentStore: consent,
+            activeProfileProvider: { [weak store] in store?.activeProfile ?? .defaultSystem },
+            enablePrefetchProvider: { [weak store] in store?.enablePrefetch ?? true },
+            selectGlobalProfileHandler: { [weak store] in store?.selectProfile($0, publishSessionSync: false) },
+            userDefaults: temp.defaults
+        )
+        defer { session.stop() }
+        #expect(session.playbackRate == 1.0)
+        #expect(store.profiles.first(where: { $0.kind == .system })?.synthesisOptions.pitch == nil)
+
+        // 旧包仅含 tr_speechRate 与 tr_speechPitch（不含新版 com.mtsk.readaloud.playback_rate）。
+        let legacyPackage = ConfigTransferPackage(entries: [
+            ConfigTransferEntry(switchKey: "tr_speechRate", value: .double(0.60)),
+            ConfigTransferEntry(switchKey: "tr_speechPitch", value: .double(1.5))
+        ])
+        let applied = try ConfigTransferService.apply(legacyPackage, to: temp.defaults)
+        #expect(applied.undoSnapshot.keys.contains("com.mtsk.readaloud.playback_rate"))
+        #expect(store.profiles.first(where: { $0.kind == .system })?.synthesisOptions.pitch == 1.5)
+        #expect(session.playbackRate == Float(ListeningSpeed.nearestPreset(to: 0.60 / 0.45)))
+
+        // 撤销旧包后：派生的 playback_rate 与存活系统音调必须同步复位。
+        ConfigTransferService.revert(undoSnapshot: applied.undoSnapshot, in: temp.defaults)
+        #expect(temp.defaults.object(forKey: "com.mtsk.readaloud.playback_rate") == nil)
+        #expect(session.playbackRate == 1.0)
+        #expect(store.profiles.first(where: { $0.kind == .system })?.synthesisOptions.pitch == nil)
+
+        // 异常超界或 NaN 倍速落盘时，reloadPlaybackRateFromDefaults 必须安全夹紧/回退至合法区间。
+        temp.defaults.set(Float(9.5), forKey: "com.mtsk.readaloud.playback_rate")
+        session.reloadPlaybackRateFromDefaults()
+        #expect(session.playbackRate == 2.0)
+
+        temp.defaults.set(Float.nan, forKey: "com.mtsk.readaloud.playback_rate")
+        session.reloadPlaybackRateFromDefaults()
+        #expect(session.playbackRate == 1.0)
+    }
 }

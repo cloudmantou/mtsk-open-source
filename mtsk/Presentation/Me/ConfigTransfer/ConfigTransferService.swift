@@ -682,6 +682,13 @@ enum ConfigTransferService {
                 continue
             }
             undo[entry.item.key] = current
+            // 若旧包仅含 tr_speechRate（未显式携带新版 playback_rate），导入通知会迁移派生出新版键；记录原值以便撤销时完整回退。
+            if entry.item.key == "tr_speechRate",
+               !targets.contains(where: { $0.item.key == "com.mtsk.readaloud.playback_rate" }),
+               !undo.keys.contains("com.mtsk.readaloud.playback_rate") {
+                undo["com.mtsk.readaloud.playback_rate"] = defaults.object(forKey: "com.mtsk.readaloud.playback_rate")
+                    .flatMap(ConfigTransferValue.init(rawObject:))
+            }
             entry.value.write(to: defaults, forKey: entry.item.key)
             writtenKeys.insert(entry.item.key)
             if entry.item.key == ICloudBackupController.includeBooksKey,
@@ -742,10 +749,14 @@ enum ConfigTransferService {
         }
         defaults.synchronize()
         if !undoSnapshot.isEmpty {
+            let revertedKeys = Set(undoSnapshot.keys)
             NotificationCenter.default.post(
                 name: .appConfigurationDidImport,
                 object: nil,
-                userInfo: [defaultsUserInfoKey: defaults]
+                userInfo: [
+                    defaultsUserInfoKey: defaults,
+                    writtenKeysUserInfoKey: revertedKeys
+                ]
             )
         }
     }
