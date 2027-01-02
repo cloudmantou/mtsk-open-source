@@ -7,24 +7,59 @@ extension SQLiteSourceRepository {
     /// 顺序与 `fetchEnabled` 相同。规范化 JSON 都解析不了的行，
     /// 逐行解码也看不到它，这里一并跳过；解析得了却解码不出书源的，搜到它时 `loadSearchSource` 返回 nil。
     func fetchSearchCandidates() async throws -> [SearchSourceCandidate] {
-        let rows = try await database.query(
-            """
-            SELECT id, alias, source_name, source_url, source_group, weight,
-                   CASE WHEN json_valid(normalized_json) THEN json_extract(normalized_json,
-                        '$.sourceType', '$.searchBook.requestInfo', '$.legadoSource.searchUrl',
-                        '$.searchBook.actionID', '$.ruleEngine', '$.searchBook.parserID')
-                   END AS search_fields,
-                   CASE WHEN json_valid(normalized_json) AND json_extract(normalized_json, '$.searchBook.parserID') = 'JS'
-                        THEN CASE WHEN json_valid(raw_json) THEN CASE WHEN json_type(raw_json, '$.sourceName') = 'text' THEN
-                                 json_extract(raw_json, '$.searchBook.requestJavascript') LIKE '%webview%' OR
-                                 json_extract(raw_json, '$.searchBook.requestJavascript') LIKE '%webjs%'
-                             ELSE raw_json END
-                        END
-                   END AS legacy_request_webview
-            FROM sources WHERE enable != 0 ORDER BY custom_order ASC, weight ASC;
-            """
-        )
-        return rows.compactMap { row in
+        if let cachedSearchCandidates, cachedSearchCandidates.generation == sourceGeneration {
+            return cachedSearchCandidates.candidates
+        }
+        let generation = sourceGeneration
+        let task: Task<[SearchSourceCandidate], Error>
+        let taskID: UUID
+        if let inFlight = inFlightFetchSearchCandidates, inFlight.generation == generation {
+            task = inFlight.task
+            taskID = inFlight.id
+        } else {
+            taskID = UUID()
+            diagnostics.searchCandidateBuilds += 1
+            let database = database
+            task = Task {
+                let rows = try await database.query(
+                    """
+                    SELECT id, alias, source_name, source_url, source_group, weight,
+                           CASE WHEN json_valid(normalized_json) THEN json_extract(normalized_json,
+                                '$.sourceType', '$.searchBook.requestInfo', '$.legadoSource.searchUrl',
+                                '$.searchBook.actionID', '$.ruleEngine', '$.searchBook.parserID')
+                           END AS search_fields,
+                           CASE WHEN json_valid(normalized_json) AND json_extract(normalized_json, '$.searchBook.parserID') = 'JS'
+                                THEN CASE WHEN json_valid(raw_json) THEN CASE WHEN json_type(raw_json, '$.sourceName') = 'text' THEN
+                                         json_extract(raw_json, '$.searchBook.requestJavascript') LIKE '%webview%' OR
+                                         json_extract(raw_json, '$.searchBook.requestJavascript') LIKE '%webjs%'
+                                     ELSE raw_json END
+                                END
+                           END AS legacy_request_webview
+                    FROM sources WHERE enable != 0 ORDER BY custom_order ASC, weight ASC;
+                    """
+                )
+                return await Task.detached(priority: Task.currentPriority) {
+                    SQLiteSourceRepository.decodeSearchCandidates(rows)
+                }.value
+            }
+            inFlightFetchSearchCandidates = (generation, taskID, task)
+        }
+        let candidates: [SearchSourceCandidate]
+        do {
+            candidates = try await task.value
+        } catch {
+            if inFlightFetchSearchCandidates?.id == taskID { inFlightFetchSearchCandidates = nil }
+            throw error
+        }
+        if inFlightFetchSearchCandidates?.id == taskID { inFlightFetchSearchCandidates = nil }
+        if generation == sourceGeneration {
+            cachedSearchCandidates = (generation, candidates)
+        }
+        return candidates
+    }
+
+    private static func decodeSearchCandidates(_ rows: [[String: SQLiteValue]]) -> [SearchSourceCandidate] {
+        rows.compactMap { row in
             guard let text = row.optionalString("search_fields"),
                   let fields = (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? [Any],
                   fields.count == 6 else { return nil }

@@ -62,19 +62,7 @@ enum LocalBackupRestorePlanBuilder {
 
     /// 判断阅读进度条目是否包含真实章节、偏移或有效定位（排除 SQLite 为占位行补齐的全零 `ReaderLocator`）。
     static func hasMeaningfulReadingProgress(_ entry: ReadingProgressEntry) -> Bool {
-        if !entry.chapterURL.isEmpty || !entry.chapterTitle.isEmpty || entry.offset > 0 {
-            return true
-        }
-        guard let locator = entry.locator else { return false }
-        return !locator.chapterURL.isEmpty
-            || !locator.chapterID.isEmpty
-            || !locator.chapterTitle.isEmpty
-            || locator.chapterIndex > 0
-            || locator.paragraphIndex > 0
-            || locator.textOffset > 0
-            || locator.scrollOffset > 0
-            || locator.pageIndex > 0
-            || locator.progressPercent > 0
+        entry.hasMeaningfulReadingProgress
     }
 
     // MARK: - 格式适配器

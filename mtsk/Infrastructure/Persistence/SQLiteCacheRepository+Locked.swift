@@ -105,7 +105,10 @@ extension SQLiteCacheRepository {
         return recoveredIDs
     }
 
-    func decodeChapterCacheLocked(_ row: [String: SQLiteValue]) async throws -> ChapterCacheEntry? {
+    func decodeChapterCacheLocked(
+        _ row: [String: SQLiteValue],
+        touchLastAccess: Bool = true
+    ) async throws -> ChapterCacheEntry? {
         let id = row.string("id")
         let sourceID = row.string("source_id")
         let chapterURL = row.string("chapter_url")
@@ -133,7 +136,7 @@ extension SQLiteCacheRepository {
             let canonicalPath = fileStore.canonicalKey(filePath)
             let now = Date().timeIntervalSince1970
             let needsMetadataRepair = (storedBookURL == nil && bookURL != nil) || canonicalPath != filePath
-            let needsAccessTouch = (now - lastAccessAt) >= Self.lastAccessTouchInterval
+            let needsAccessTouch = touchLastAccess && (now - lastAccessAt) >= Self.lastAccessTouchInterval
             if needsMetadataRepair || needsAccessTouch {
                 try await database.execute(
                     "UPDATE chapter_cache SET last_access_at = ?, book_url = ?, file_path = ? WHERE id = ?;",
@@ -197,6 +200,34 @@ extension SQLiteCacheRepository {
             }
         }
         return entries
+    }
+
+    func fetchBatchAfterLocked(id cursorID: String?, limit: Int) async throws -> ChapterCacheMaintenanceBatch {
+        let safeLimit = max(1, limit)
+        let rows: [[String: SQLiteValue]]
+        if let cursorID {
+            rows = try await database.query(
+                "SELECT * FROM chapter_cache WHERE id > ? ORDER BY id ASC LIMIT ?;",
+                bindings: [.text(cursorID), .integer(Int64(safeLimit))]
+            )
+        } else {
+            rows = try await database.query(
+                "SELECT * FROM chapter_cache ORDER BY id ASC LIMIT ?;",
+                bindings: [.integer(Int64(safeLimit))]
+            )
+        }
+        var entries: [ChapterCacheEntry] = []
+        entries.reserveCapacity(rows.count)
+        for row in rows {
+            if let entry = try await decodeChapterCacheLocked(row, touchLastAccess: false) {
+                entries.append(entry)
+            }
+        }
+        return ChapterCacheMaintenanceBatch(
+            entries: entries,
+            lastScannedRowID: rows.last?.string("id"),
+            reachedEnd: rows.count < safeLimit
+        )
     }
 
     func saveLocked(_ entry: ChapterCacheEntry) async throws {
@@ -502,24 +533,60 @@ extension SQLiteCacheRepository {
     }
 
     func pruneChapterContentCacheLocked(maxBytes: Int, keeping protectedIDs: Set<String>) async throws {
-        let rows = try await database.query(
-            """
-            SELECT id, file_path, byte_count, last_access_at, fetched_at
-            FROM chapter_cache
-            ORDER BY last_access_at ASC, fetched_at ASC;
-            """
-        )
-        var totalBytes = rows.reduce(0) { $0 + Int($1.integer("byte_count")) }
         let limit = max(maxBytes, 0)
+        // D09：先单次聚合总字节数，未超限时直接返回，避免整表读取与排序全部正文缓存行。
+        let sumRows = try await database.query(
+            "SELECT COALESCE(SUM(byte_count), 0) AS total FROM chapter_cache;"
+        )
+        var totalBytes = Int(sumRows.first?.integer("total") ?? 0)
         guard totalBytes > limit else { return }
 
+        // 超限时沿 idx_chapter_cache_lru（last_access_at ASC, fetched_at ASC, id ASC）
+        // 使用行值三键游标分批读取最旧条目，跳过受保护 ID，压回阈值后单次批量删除并仅发一次通知。
+        let batchSize = 256
         var idsToRemove: [String] = []
-        for row in rows {
-            let id = row.string("id")
-            guard !protectedIDs.contains(id) else { continue }
-            idsToRemove.append(id)
-            totalBytes -= Int(row.integer("byte_count"))
-            if totalBytes <= limit {
+        var cursor: (lastAccessAt: Double, fetchedAt: Double, id: String)?
+        while totalBytes > limit {
+            let rows: [[String: SQLiteValue]]
+            if let cursor {
+                rows = try await database.query(
+                    """
+                    SELECT id, byte_count, last_access_at, fetched_at
+                    FROM chapter_cache
+                    WHERE (last_access_at, fetched_at, id) > (?, ?, ?)
+                    ORDER BY last_access_at ASC, fetched_at ASC, id ASC
+                    LIMIT ?;
+                    """,
+                    bindings: [
+                        .double(cursor.lastAccessAt),
+                        .double(cursor.fetchedAt),
+                        .text(cursor.id),
+                        .integer(Int64(batchSize))
+                    ]
+                )
+            } else {
+                rows = try await database.query(
+                    """
+                    SELECT id, byte_count, last_access_at, fetched_at
+                    FROM chapter_cache
+                    ORDER BY last_access_at ASC, fetched_at ASC, id ASC
+                    LIMIT ?;
+                    """,
+                    bindings: [.integer(Int64(batchSize))]
+                )
+            }
+            guard !rows.isEmpty else { break }
+            for row in rows {
+                let id = row.string("id")
+                cursor = (row.double("last_access_at"), row.double("fetched_at"), id)
+                guard !protectedIDs.contains(id) else { continue }
+                idsToRemove.append(id)
+                totalBytes -= Int(row.integer("byte_count"))
+                if totalBytes <= limit {
+                    break
+                }
+            }
+            if rows.count < batchSize {
                 break
             }
         }

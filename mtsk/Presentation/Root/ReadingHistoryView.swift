@@ -17,6 +17,7 @@ struct ReadingHistoryView: View {
     let detailZoomNamespace: Namespace.ID
     @State private var showsClearConfirmation = false
     @State private var hasAppearedOnce = false
+    @State private var lastOpenedOnlineBookID: String?
 
     private var showsMoreMenu: Bool {
         onOpenStats != nil || viewModel.removableFootprintCount > 0
@@ -77,14 +78,14 @@ struct ReadingHistoryView: View {
                                             }
                                             if !item.isLocal {
                                                 Button {
-                                                    onOpenDetail(item)
+                                                    openDetail(item)
                                                 } label: {
                                                     Label("详情", systemImage: "info.circle")
                                                 }
                                                 .tint(.secondary)
                                             }
                                             Button {
-                                                onOpenBook(item)
+                                                openBook(item)
                                             } label: {
                                                 Label("继续阅读", systemImage: "book")
                                             }
@@ -92,13 +93,13 @@ struct ReadingHistoryView: View {
                                         }
                                         .contextMenu {
                                             Button {
-                                                onOpenBook(item)
+                                                openBook(item)
                                             } label: {
                                                 Label("继续阅读", systemImage: "book")
                                             }
                                             if !item.isLocal {
                                                 Button {
-                                                    onOpenDetail(item)
+                                                    openDetail(item)
                                                 } label: {
                                                     Label("查看书籍详情", systemImage: "info.circle")
                                                 }
@@ -204,20 +205,34 @@ struct ReadingHistoryView: View {
         }
         .onAppear {
             if hasAppearedOnce {
-                Task { await viewModel.load() }
+                viewModel.refreshLocalBooks()
+                if let openedBookID = lastOpenedOnlineBookID {
+                    lastOpenedOnlineBookID = nil
+                    viewModel.requestChange(.progressUpdated(bookID: openedBookID))
+                }
             } else {
                 hasAppearedOnce = true
             }
         }
         .onChangeCompat(of: refreshRevision) { _ in
-            Task { await viewModel.load() }
+            viewModel.refreshLocalBooks()
         }
-        .onReceive(NotificationCenter.default.publisher(for: .bookshelfDidChange)) { _ in
-            viewModel.requestReload()
+        .onReceive(NotificationCenter.default.publisher(for: .bookshelfDidChange)) { notification in
+            viewModel.requestChange(BookshelfChangeEvent.decode(from: notification))
         }
         .pageLifecycleLog("ReadingHistoryView") {
             "items=\(viewModel.items.count) filter=\(viewModel.filter.rawValue)"
         }
+    }
+
+    private func openBook(_ item: ReadingHistoryItem) {
+        lastOpenedOnlineBookID = item.onlineBookID
+        onOpenBook(item)
+    }
+
+    private func openDetail(_ item: ReadingHistoryItem) {
+        lastOpenedOnlineBookID = item.onlineBookID
+        onOpenDetail(item)
     }
 
     @ViewBuilder
@@ -237,7 +252,7 @@ struct ReadingHistoryView: View {
         }()
         return Button {
             AppHaptics.light()
-            onOpenBook(item)
+            openBook(item)
         } label: {
             HStack(alignment: .center, spacing: 12) {
                 AppBookCoverView(

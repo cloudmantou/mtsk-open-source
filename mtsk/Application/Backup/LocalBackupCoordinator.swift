@@ -285,8 +285,7 @@ final class LocalBackupCoordinator {
         let needsProgress = scope.contains(.bookshelf) || scope.contains(.readingProgress) || scope.contains(.readingHistory)
         let progressResult: Result<[ReadingProgressEntry], Error> = needsProgress
             ? await loadResult(String(localized: "书架与进度")) {
-                let limit = max(50_000, try await progressRepository.count())
-                return try await progressRepository.fetchAll(limit: limit)
+                try await progressRepository.fetchAllUnbounded()
             }
             : .success([])
 
@@ -715,8 +714,7 @@ final class LocalBackupCoordinator {
             || selectedItems.contains(.readingHistory)
         let allProgress: [ReadingProgressEntry]
         if needsProgress {
-            let limit = max(50_000, try await progressRepository.count())
-            allProgress = try await progressRepository.fetchAll(limit: limit)
+            allProgress = try await progressRepository.fetchAllUnbounded()
         } else {
             allProgress = []
         }

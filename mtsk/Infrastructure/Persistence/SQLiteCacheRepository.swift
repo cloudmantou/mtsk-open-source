@@ -200,6 +200,12 @@ actor SQLiteCacheRepository: CacheMaintenanceRepositoryProtocol {
         }
     }
 
+    func fetchBatchAfter(id cursorID: String?, limit: Int) async throws -> ChapterCacheMaintenanceBatch {
+        try await withExclusiveCacheAccess {
+            try await fetchBatchAfterLocked(id: cursorID, limit: limit)
+        }
+    }
+
     func save(_ entry: ChapterCacheEntry) async throws {
         try await withExclusiveCacheAccess {
             try await saveLocked(entry)
@@ -230,27 +236,100 @@ actor SQLiteCacheRepository: CacheMaintenanceRepositoryProtocol {
         }
     }
 
+    struct ChapterListContainingDiagnostics: Equatable, Sendable {
+        var candidateIDQueries: Int = 0
+        var jsonBatchQueries: Int = 0
+        var jsonRowsLoaded: Int = 0
+        var tocHtmlRowsLoaded: Int = 0
+        var corruptedRowsSkipped: Int = 0
+    }
+
+    private(set) var chapterListContainingDiagnostics = ChapterListContainingDiagnostics()
+
+    func resetChapterListContainingDiagnostics() {
+        chapterListContainingDiagnostics = ChapterListContainingDiagnostics()
+    }
+
     func fetchChapterListContaining(sourceID: String, chapterURL: String) async throws -> ChapterListCacheEntry? {
         try await withExclusiveCacheAccess {
             let targetKey = normalizedChapterURLMatchText(chapterURL)
             guard !sourceID.isEmpty, !targetKey.isEmpty else { return nil }
-            // 原始 JSON 里含目标地址片段的行排在前面：通常第一行就命中，不必把同源每份目录都解码
-            //（书山一份约 2 MB）。只改顺序不做过滤，匹配仍按下面的归一化比较，结果与原来一致。
-            let rows = try await database.query(
+            let probe = Self.rawJSONProbe(for: chapterURL)
+            // D07a：候选查询只取主键 id（保持原探针顺序、fetched_at DESC 与 100 条范围），
+            // 避免命中首条时仍把其余 99 行的 chapters_json 与 toc_html 整批搬运到 Swift。
+            chapterListContainingDiagnostics.candidateIDQueries += 1
+            let candidateRows = try await database.query(
                 """
-                SELECT * FROM chapter_list_cache
+                SELECT id FROM chapter_list_cache
                 WHERE source_id = ?
-                ORDER BY (instr(chapters_json, ?) > 0) DESC, fetched_at DESC
+                ORDER BY (instr(chapters_json, ?) > 0) DESC, fetched_at DESC, id ASC
                 LIMIT 100;
                 """,
-                bindings: [.text(sourceID), .text(Self.rawJSONProbe(for: chapterURL))]
+                bindings: [.text(sourceID), .text(probe)]
             )
-            for row in rows {
-                let entry = try decodeChapterListCache(row)
-                if entry.chapters.contains(where: {
-                    normalizedChapterURLMatchText($0.url) == targetKey
-                }) {
-                    return entry
+            let candidateIDs = candidateRows.map { $0.string("id") }
+            guard !candidateIDs.isEmpty else { return nil }
+
+            // 探针非空时优先单行试探首条，再渐进扩批（1 -> 4 -> 15 -> 20...），
+            // 既避免首条命中多搬大字段，也避免未命中时退化为 100 次单行查询。
+            let batchPlan = probe.isEmpty ? [8, 16, 24, 26, 26] : [1, 4, 15, 20, 20, 20, 20]
+            var cursor = 0
+            var planIndex = 0
+            while cursor < candidateIDs.count {
+                let size = planIndex < batchPlan.count ? batchPlan[planIndex] : 20
+                let end = min(cursor + size, candidateIDs.count)
+                let batchIDs = Array(candidateIDs[cursor..<end])
+                cursor = end
+                planIndex += 1
+
+                let placeholders = Array(repeating: "?", count: batchIDs.count).joined(separator: ",")
+                chapterListContainingDiagnostics.jsonBatchQueries += 1
+                let rows = try await database.query(
+                    """
+                    SELECT id, source_id, chapter_list_url, chapters_json, fetched_at, context_scope
+                    FROM chapter_list_cache
+                    WHERE id IN (\(placeholders));
+                    """,
+                    bindings: batchIDs.map(SQLiteValue.text)
+                )
+                chapterListContainingDiagnostics.jsonRowsLoaded += rows.count
+                var rowByID: [String: [String: SQLiteValue]] = [:]
+                rowByID.reserveCapacity(rows.count)
+                for row in rows {
+                    rowByID[row.string("id")] = row
+                }
+
+                for candidateID in batchIDs {
+                    guard let row = rowByID[candidateID] else { continue }
+                    let chapters: [ChapterItem]
+                    do {
+                        let data = Data(row.string("chapters_json").utf8)
+                        chapters = ChapterItem.withNativeStrings(try decoder.decode([ChapterItem].self, from: data))
+                    } catch {
+                        // 损坏目录跳过，继续按原优先级向后查找有效目录。
+                        chapterListContainingDiagnostics.corruptedRowsSkipped += 1
+                        continue
+                    }
+                    guard chapters.contains(where: {
+                        normalizedChapterURLMatchText($0.url) == targetKey
+                    }) else {
+                        continue
+                    }
+
+                    // 命中后再单独补取最终调用方所需的 toc_html。
+                    chapterListContainingDiagnostics.tocHtmlRowsLoaded += 1
+                    let htmlRows = try await database.query(
+                        "SELECT toc_html FROM chapter_list_cache WHERE id = ? LIMIT 1;",
+                        bindings: [.text(candidateID)]
+                    )
+                    return ChapterListCacheEntry(
+                        sourceID: row.string("source_id"),
+                        chapterListURL: row.string("chapter_list_url"),
+                        chapters: chapters,
+                        fetchedAt: Date(timeIntervalSince1970: row.double("fetched_at")),
+                        tocHtml: htmlRows.first?.optionalString("toc_html"),
+                        contextScope: row.optionalString("context_scope") ?? ""
+                    )
                 }
             }
             return nil

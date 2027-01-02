@@ -7,10 +7,23 @@
 
 import Foundation
 
-struct ReadingDataCleanupReport: Hashable {
+struct ReadingDataCleanupReport: Hashable, Sendable {
     let repairedProgressCount: Int
     let repairedCacheCount: Int
     let removedCacheCount: Int
+    let repairedBookIDs: [String]
+
+    init(
+        repairedProgressCount: Int,
+        repairedCacheCount: Int,
+        removedCacheCount: Int,
+        repairedBookIDs: [String] = []
+    ) {
+        self.repairedProgressCount = repairedProgressCount
+        self.repairedCacheCount = repairedCacheCount
+        self.removedCacheCount = removedCacheCount
+        self.repairedBookIDs = repairedBookIDs
+    }
 
     var hasChanges: Bool {
         repairedProgressCount > 0 || repairedCacheCount > 0 || removedCacheCount > 0
@@ -199,6 +212,46 @@ enum ReadingDataHealth {
         }
 
         return false
+    }
+
+    /// 轻量投影等价判定（B16 / D04）：与 `sanitizedProgressEntry(for:)` 逐字段等价，
+    /// 另额外覆盖 SQLite `id != book_id` 历史错位行。
+    static func needsCriticalIdentityRepair(_ row: ProgressRepairScanRow) -> Bool {
+        let cleanBookID = sanitizedBookID(row.bookID)
+        if cleanBookID != row.bookID || row.rowID != row.bookID {
+            return true
+        }
+        let cleanChapterURL = sanitizedLegacyMultilineURL(row.chapterURL) ?? row.chapterURL
+        if cleanChapterURL != row.chapterURL {
+            return true
+        }
+        if row.hasLocator {
+            if row.hasMismatchedLocatorFields {
+                return true
+            }
+            let resolvedSourceID = row.sourceID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ? sourceID(from: cleanBookID)
+                : row.sourceID
+            if resolvedSourceID != row.sourceID {
+                return true
+            }
+            let cleanChapterID = sanitizedChapterID(row.chapterID, fallbackSourceID: resolvedSourceID)
+            if cleanChapterID != row.chapterID {
+                return true
+            }
+        }
+        return false
+    }
+
+    /// 轻量投影结构健康判定（B16 / D04）：与 `needsProgressRepair` 的根路径标题分支逐字段等价。
+    static func needsStructuralProgressRepair(_ row: ProgressRepairScanRow) -> Bool {
+        looksLikeBookRootURL(row.chapterURL)
+            && !ReaderCatalogCoordinator.isLikelyReadableChapterTitle(row.chapterTitle)
+    }
+
+    static func needsStructuralProgressRepair(_ entry: ReadingProgressEntry) -> Bool {
+        looksLikeBookRootURL(entry.chapterURL)
+            && !ReaderCatalogCoordinator.isLikelyReadableChapterTitle(entry.chapterTitle)
     }
 
     static func repairedProgressEntry(for entry: ReadingProgressEntry) -> ReadingProgressEntry? {
@@ -504,51 +557,89 @@ enum ReadingDataHealth {
     }
 }
 
-struct SanitizeReadingDataUseCase {
-    static let cacheSanitizeMigrationID = "019_chapter_cache_sanitize_v2"
+struct SanitizeReadingDataUseCase: Sendable {
+    static let cacheSanitizeMigrationID = ReadingDataSanitizeMigrationIDs.cacheSanitize
+    static let progressSanitizeMigrationID = ReadingDataSanitizeMigrationIDs.progressSanitize
+    static let defaultCacheBatchSize = 64
+
+    private actor SessionState {
+        struct CriticalPassHandoff: Sendable {
+            let structuralCandidateIDs: [String]
+            let hadIncompleteOrConflict: Bool
+        }
+
+        private var handoff: CriticalPassHandoff?
+
+        func store(_ value: CriticalPassHandoff) {
+            handoff = value
+        }
+
+        func take() -> CriticalPassHandoff? {
+            defer { handoff = nil }
+            return handoff
+        }
+
+        func clear() {
+            handoff = nil
+        }
+    }
 
     private let cacheRepository: CacheMaintenanceRepositoryProtocol
     private let progressRepository: ProgressRepositoryProtocol
     private let logger: AppLogger
     private let isCacheSanitizeCompleted: (@Sendable () async -> Bool)?
     private let markCacheSanitizeCompleted: (@Sendable () async -> Void)?
+    private let isProgressSanitizeCompleted: (@Sendable () async -> Bool)?
+    private let markProgressSanitizeCompleted: (@Sendable () async -> Void)?
+    private let cacheBatchSize: Int
+    private let sessionState = SessionState()
 
     init(
         cacheRepository: CacheMaintenanceRepositoryProtocol,
         progressRepository: ProgressRepositoryProtocol,
         logger: AppLogger,
         isCacheSanitizeCompleted: (@Sendable () async -> Bool)? = nil,
-        markCacheSanitizeCompleted: (@Sendable () async -> Void)? = nil
+        markCacheSanitizeCompleted: (@Sendable () async -> Void)? = nil,
+        isProgressSanitizeCompleted: (@Sendable () async -> Bool)? = nil,
+        markProgressSanitizeCompleted: (@Sendable () async -> Void)? = nil,
+        cacheBatchSize: Int = SanitizeReadingDataUseCase.defaultCacheBatchSize
     ) {
         self.cacheRepository = cacheRepository
         self.progressRepository = progressRepository
         self.logger = logger
         self.isCacheSanitizeCompleted = isCacheSanitizeCompleted
         self.markCacheSanitizeCompleted = markCacheSanitizeCompleted
+        self.isProgressSanitizeCompleted = isProgressSanitizeCompleted
+        self.markProgressSanitizeCompleted = markProgressSanitizeCompleted
+        self.cacheBatchSize = max(1, cacheBatchSize)
     }
 
     /// Repairs identity fields that the bookshelf and reader consume during
-    /// bootstrap. This intentionally avoids scanning chapter cache content so
-    /// startup is not blocked by a potentially large cache cleanup.
+    /// bootstrap. Uses a narrow 7-column projection so clean rows construct zero
+    /// full `ReadingProgressEntry`/`ReaderLocator` models, and hands off only
+    /// structural candidate IDs to the background `execute()` pass (B16 / D04).
     func executeCriticalProgressRepairs() async -> Int {
         do {
-            let progressLimit = max(try await progressRepository.count(), 1)
-            let progressEntries = try await progressRepository.fetchAll(limit: progressLimit)
-            var repairedCount = 0
-
-            for entry in progressEntries {
-                guard let repairedEntry = ReadingDataHealth.sanitizedProgressEntry(for: entry),
-                      repairedEntry != entry else {
-                    continue
-                }
-                try await progressRepository.save(repairedEntry)
-                if repairedEntry.bookID != entry.bookID {
-                    try await progressRepository.remove(bookID: entry.bookID)
-                }
-                repairedCount += 1
+            if await (isProgressSanitizeCompleted?() ?? false) {
+                return 0
             }
-            return repairedCount
+            let identityPass = try await runIdentityScanPass()
+            await sessionState.store(.init(
+                structuralCandidateIDs: identityPass.structuralCandidateIDs,
+                hadIncompleteOrConflict: identityPass.hadIncompleteOrConflict
+            ))
+            if identityPass.conflictCount > 0 {
+                let conflicts = identityPass.conflictCount
+                await MainActor.run {
+                    logger.log(
+                        "critical reading progress repair skipped \(conflicts) conflicting legacy ID migration(s)",
+                        category: "storage"
+                    )
+                }
+            }
+            return identityPass.repairedCount
         } catch {
+            await sessionState.clear()
             await MainActor.run {
                 logger.log(
                     "critical reading progress repair failed: \(error.localizedDescription)",
@@ -565,64 +656,116 @@ struct SanitizeReadingDataUseCase {
             var removedDirtyCacheCount = 0
             var removedCacheRowCount = 0
 
-            // 全表章节缓存迁移按 SQLite 自身 schema_migrations 仅执行一次：
-            // 常规冷启动零全表扫描开销，恢复旧版备份时因旧库缺少该迁移记录会自动静默自愈。
+            // 全表章节缓存迁移按主键 id ASC 稳定键分批读取与清理，避免一次性把整库正文装入内存，
+            // 也避免边删边用 OFFSET 跳行；仅在完整扫完且无异常后才写入迁移完成标记（B16 / D04）。
             if await !(isCacheSanitizeCompleted?() ?? false) {
-                let cacheEntries = try await cacheRepository.fetchAll(limit: max(try await cacheRepository.count(), 1))
-                var removedCacheIDs: Set<String> = []
-                for entry in cacheEntries {
-                    guard ReadingDataHealth.isValidPersistedChapterCache(
-                        cleanContent: entry.cleanContent, rawContent: entry.rawContent, chapterURL: entry.chapterURL
-                    ) else {
-                        removedCacheIDs.formUnion(cacheIDs(for: entry))
-                        removedDirtyCacheCount += 1
-                        continue
+                var cursorID: String?
+                while true {
+                    try Task.checkCancellation()
+                    let batch = try await cacheRepository.fetchBatchAfter(id: cursorID, limit: cacheBatchSize)
+                    var batchRemovedIDs: Set<String> = []
+                    for entry in batch.entries {
+                        guard ReadingDataHealth.isValidPersistedChapterCache(
+                            cleanContent: entry.cleanContent, rawContent: entry.rawContent, chapterURL: entry.chapterURL
+                        ) else {
+                            batchRemovedIDs.formUnion(cacheIDs(for: entry))
+                            removedDirtyCacheCount += 1
+                            continue
+                        }
+                        let sanitizedChapterURL = ReadingDataHealth.sanitizedLegacyMultilineURL(entry.chapterURL) ?? entry.chapterURL
+                        guard sanitizedChapterURL != entry.chapterURL else { continue }
+                        let repairedEntry = ChapterCacheEntry(
+                            sourceID: entry.sourceID, chapterURL: sanitizedChapterURL, bookURL: entry.bookURL,
+                            title: entry.title, rawContent: entry.rawContent, cleanContent: entry.cleanContent,
+                            fetchedAt: entry.fetchedAt, preservesSourceParagraphs: entry.preservesSourceParagraphs
+                        )
+                        try await cacheRepository.save(repairedEntry)
+                        batchRemovedIDs.formUnion(cacheIDs(for: entry).subtracting([repairedEntry.id]))
+                        repairedCacheCount += 1
                     }
-                    let sanitizedChapterURL = ReadingDataHealth.sanitizedLegacyMultilineURL(entry.chapterURL) ?? entry.chapterURL
-                    guard sanitizedChapterURL != entry.chapterURL else { continue }
-                    let repairedEntry = ChapterCacheEntry(
-                        sourceID: entry.sourceID, chapterURL: sanitizedChapterURL, bookURL: entry.bookURL,
-                        title: entry.title, rawContent: entry.rawContent, cleanContent: entry.cleanContent, fetchedAt: entry.fetchedAt
-                    )
-                    try await cacheRepository.save(repairedEntry)
-                    removedCacheIDs.formUnion(cacheIDs(for: entry).subtracting([repairedEntry.id]))
-                    repairedCacheCount += 1
+                    if !batchRemovedIDs.isEmpty {
+                        try await cacheRepository.remove(ids: Array(batchRemovedIDs))
+                        removedCacheRowCount += batchRemovedIDs.count
+                    }
+                    if batch.reachedEnd {
+                        break
+                    }
+                    guard let nextCursor = batch.lastScannedRowID, nextCursor != cursorID else {
+                        break
+                    }
+                    cursorID = nextCursor
+                    await Task.yield()
                 }
-                if !removedCacheIDs.isEmpty { try await cacheRepository.remove(ids: Array(removedCacheIDs)) }
-                removedCacheRowCount = removedCacheIDs.count
                 await markCacheSanitizeCompleted?()
             }
 
-            let progressLimit = max(try await progressRepository.count(), 1)
-            let progressEntries = try await progressRepository.fetchAll(limit: progressLimit)
             var repairedProgressCount = 0
+            var conflictProgressCount = 0
+            var repairedBookIDs: [String] = []
+            var hadKeyMigration = false
 
-            for entry in progressEntries {
-                guard ReadingDataHealth.needsProgressRepair(entry),
-                      let repairedEntry = ReadingDataHealth.repairedProgressEntry(for: entry) else {
-                    continue
+            if await !(isProgressSanitizeCompleted?() ?? false) {
+                var hadIncompleteOrConflict = false
+                let structuralCandidateIDs: [String]
+                if let handoff = await sessionState.take() {
+                    // 复用启动阶段关键修复的轻量扫描结果：仅按需拉取剩余结构修复候选 ID，不再二次扫表。
+                    hadIncompleteOrConflict = handoff.hadIncompleteOrConflict
+                    structuralCandidateIDs = handoff.structuralCandidateIDs
+                } else {
+                    // 独立调用 execute()：执行单次 7 列轻量扫描，按原顺序先做身份归一化再做结构修复。
+                    let identityPass = try await runIdentityScanPass()
+                    repairedProgressCount += identityPass.repairedCount
+                    conflictProgressCount += identityPass.conflictCount
+                    repairedBookIDs.append(contentsOf: identityPass.repairedBookIDs)
+                    hadKeyMigration = hadKeyMigration || identityPass.hadKeyMigration
+                    hadIncompleteOrConflict = identityPass.hadIncompleteOrConflict
+                    structuralCandidateIDs = identityPass.structuralCandidateIDs
                 }
 
-                try await progressRepository.save(repairedEntry)
-                if repairedEntry.bookID != entry.bookID {
-                    try await progressRepository.remove(bookID: entry.bookID)
+                let structuralPass = try await runStructuralRepairPass(candidateIDs: structuralCandidateIDs)
+                repairedProgressCount += structuralPass.repairedCount
+                conflictProgressCount += structuralPass.conflictCount
+                repairedBookIDs.append(contentsOf: structuralPass.repairedBookIDs)
+                hadKeyMigration = hadKeyMigration || structuralPass.hadKeyMigration
+                hadIncompleteOrConflict = hadIncompleteOrConflict || structuralPass.hadIncompleteOrConflict
+
+                if !hadIncompleteOrConflict {
+                    await markProgressSanitizeCompleted?()
                 }
-                repairedProgressCount += 1
+            } else {
+                await sessionState.clear()
             }
 
+            var seenRepairedIDs = Set<String>()
+            let uniqueRepairedBookIDs = repairedBookIDs.filter { seenRepairedIDs.insert($0).inserted }
             let report = ReadingDataCleanupReport(
                 repairedProgressCount: repairedProgressCount,
                 repairedCacheCount: repairedCacheCount,
-                removedCacheCount: removedDirtyCacheCount
+                removedCacheCount: removedDirtyCacheCount,
+                repairedBookIDs: uniqueRepairedBookIDs
             )
 
-            if report.hasChanges {
+            if !uniqueRepairedBookIDs.isEmpty {
+                let notifyBulk = hadKeyMigration || uniqueRepairedBookIDs.count > 8
+                await MainActor.run {
+                    if notifyBulk {
+                        BookshelfChangeEvent.post(.bulkReload)
+                    } else {
+                        for id in uniqueRepairedBookIDs {
+                            BookshelfChangeEvent.post(.bookUpserted(bookID: id))
+                        }
+                    }
+                }
+            }
+
+            if report.hasChanges || conflictProgressCount > 0 {
                 let sanitizedProgressCount = repairedProgressCount
                 let sanitizedCacheCount = removedCacheRowCount
                 let migratedCacheCount = repairedCacheCount
+                let conflicts = conflictProgressCount
                 await MainActor.run {
                     logger.log(
-                        "reading data sanitized: progress=\(sanitizedProgressCount), migratedCache=\(migratedCacheCount), removedCache=\(sanitizedCacheCount)",
+                        "reading data sanitized: progress=\(sanitizedProgressCount), conflicts=\(conflicts), migratedCache=\(migratedCacheCount), removedCache=\(sanitizedCacheCount)",
                         category: "storage"
                     )
                 }
@@ -630,11 +773,121 @@ struct SanitizeReadingDataUseCase {
 
             return report
         } catch {
+            await sessionState.clear()
             await MainActor.run {
                 logger.log("reading data sanitize failed: \(error.localizedDescription)", category: "storage")
             }
             return ReadingDataCleanupReport(repairedProgressCount: 0, repairedCacheCount: 0, removedCacheCount: 0)
         }
+    }
+
+    private struct IdentityScanResult {
+        var repairedCount = 0
+        var conflictCount = 0
+        var repairedBookIDs: [String] = []
+        var hadKeyMigration = false
+        var structuralCandidateIDs: [String] = []
+        var hadIncompleteOrConflict = false
+    }
+
+    private struct StructuralRepairResult {
+        var repairedCount = 0
+        var conflictCount = 0
+        var repairedBookIDs: [String] = []
+        var hadKeyMigration = false
+        var hadIncompleteOrConflict = false
+    }
+
+    private func runIdentityScanPass() async throws -> IdentityScanResult {
+        let scanRows = try await progressRepository.fetchProgressRepairScanRows()
+        var result = IdentityScanResult()
+        var seenStructuralIDs = Set<String>()
+
+        for row in scanRows {
+            try Task.checkCancellation()
+            if ReadingDataHealth.needsCriticalIdentityRepair(row) {
+                guard let entry = try await fetchProgressForRepair(rowID: row.rowID, bookID: row.bookID) else {
+                    result.hadIncompleteOrConflict = true
+                    continue
+                }
+                let repairedEntry = ReadingDataHealth.sanitizedProgressEntry(for: entry)
+                    ?? (row.rowID != entry.bookID ? entry : nil)
+                guard let repairedEntry else {
+                    if ReadingDataHealth.needsStructuralProgressRepair(entry),
+                       seenStructuralIDs.insert(entry.bookID).inserted {
+                        result.structuralCandidateIDs.append(entry.bookID)
+                    }
+                    continue
+                }
+                let outcome = try await progressRepository.applyProgressRepair(
+                    originalBookID: row.rowID,
+                    expectedOriginalUpdatedAt: entry.updatedAt,
+                    repaired: repairedEntry
+                )
+                switch outcome {
+                case .repaired(let saved):
+                    result.repairedCount += 1
+                    result.repairedBookIDs.append(saved.bookID)
+                    if saved.bookID != row.rowID || saved.bookID != entry.bookID {
+                        result.hadKeyMigration = true
+                    }
+                    if ReadingDataHealth.needsStructuralProgressRepair(saved),
+                       seenStructuralIDs.insert(saved.bookID).inserted {
+                        result.structuralCandidateIDs.append(saved.bookID)
+                    }
+                case .skippedConcurrentUpdate:
+                    result.hadIncompleteOrConflict = true
+                case .skippedTargetConflict:
+                    result.conflictCount += 1
+                    result.hadIncompleteOrConflict = true
+                }
+            } else if ReadingDataHealth.needsStructuralProgressRepair(row),
+                      seenStructuralIDs.insert(row.rowID).inserted {
+                result.structuralCandidateIDs.append(row.rowID)
+            }
+        }
+        return result
+    }
+
+    private func runStructuralRepairPass(candidateIDs: [String]) async throws -> StructuralRepairResult {
+        var result = StructuralRepairResult()
+        for candidateID in candidateIDs {
+            try Task.checkCancellation()
+            guard let entry = try await progressRepository.fetch(bookID: candidateID),
+                  ReadingDataHealth.needsProgressRepair(entry),
+                  let repairedEntry = ReadingDataHealth.repairedProgressEntry(for: entry) else {
+                continue
+            }
+            let outcome = try await progressRepository.applyProgressRepair(
+                originalBookID: candidateID,
+                expectedOriginalUpdatedAt: entry.updatedAt,
+                repaired: repairedEntry
+            )
+            switch outcome {
+            case .repaired(let saved):
+                result.repairedCount += 1
+                result.repairedBookIDs.append(saved.bookID)
+                if saved.bookID != candidateID || saved.bookID != entry.bookID {
+                    result.hadKeyMigration = true
+                }
+            case .skippedConcurrentUpdate:
+                result.hadIncompleteOrConflict = true
+            case .skippedTargetConflict:
+                result.conflictCount += 1
+                result.hadIncompleteOrConflict = true
+            }
+        }
+        return result
+    }
+
+    private func fetchProgressForRepair(rowID: String, bookID: String) async throws -> ReadingProgressEntry? {
+        if let byRowID = try await progressRepository.fetch(bookID: rowID) {
+            return byRowID
+        }
+        if rowID != bookID {
+            return try await progressRepository.fetch(bookID: bookID)
+        }
+        return nil
     }
 
     private func cacheIDs(for entry: ChapterCacheEntry) -> Set<String> {

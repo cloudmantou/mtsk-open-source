@@ -20,6 +20,8 @@ enum LocalComicPages {
         let url: URL
         var aspectRatio: CGFloat = 0.7
         var positionInChapter: Int = 0
+        /// 相对 `contents/` 的规范路径，区分不同子目录同名图片；旧构造点省略时回落完整路径。
+        var relativePath: String? = nil
         var anchor: Anchor { Anchor(chapter: chapterIndex, image: positionInChapter) }
     }
 
@@ -97,8 +99,8 @@ enum LocalComicPages {
             // 保存的章节没有图片：落到它之后的第一页。
             return pages.first(where: { $0.chapterIndex > chapter })?.id ?? 0
         }
-        let ratio = progression.isFinite ? min(max(progression, 0), 1) : 0
-        return first.id + Int((ratio * Double(inChapter.count - 1)).rounded())
+        let offset = LocalComicPosition.pageIndex(forProgression: progression, pageCount: inChapter.count)
+        return first.id + offset
     }
 
     /// 每个章节扫描结果独立使用，补全全书清单时页的章内锚点保持不变。
@@ -144,7 +146,8 @@ enum LocalComicPages {
             let first = result.count
             result.append(contentsOf: chapter.enumerated().map { offset, page in
                 Page(id: first + offset, chapterIndex: index, url: page.url,
-                     aspectRatio: page.aspectRatio, positionInChapter: page.positionInChapter)
+                     aspectRatio: page.aspectRatio, positionInChapter: page.positionInChapter,
+                     relativePath: page.relativePath)
             })
         }
         if opening != nil, !Task.isCancelled { cachePages(result, book: book, root: root) }
@@ -185,8 +188,9 @@ enum LocalComicPages {
         var pages: [Page] = []
         for (offset, url) in images.enumerated() {
             guard !Task.isCancelled else { return [] }
+            let relativePath = LocalComicPosition.relativeResourcePath(of: url, under: root)
             pages.append(Page(id: offset, chapterIndex: chapter, url: url, aspectRatio: imageAspectRatio(url),
-                              positionInChapter: offset))
+                              positionInChapter: offset, relativePath: relativePath))
         }
         return pages
     }
@@ -348,7 +352,7 @@ final class LocalComicSource: LocalComicPageSource {
                 pageID: pageID,
                 pageIndex: index,
                 resource: ComicImageResource(
-                    originalReference: page.url.lastPathComponent,
+                    originalReference: page.relativePath ?? page.url.lastPathComponent,
                     resolvedURL: "local-comic://\(book.id)/\(chapterIndex)/\(index)",
                     hasRequestOptions: false,
                     isDataURL: false
@@ -425,7 +429,8 @@ protocol LocalComicFormat: AnyObject {
         _ locator: ComicReaderLocator,
         book: LocalBook,
         library: LocalBookLibrary,
-        refreshShelf: Bool
+        refreshShelf: Bool,
+        skipRedundantDiskWriteIfUnchanged: Bool
     ) async -> Bool
     /// 目录条目落在哪个引擎位置。
     func target(forCatalogIndex index: Int) -> LocalComicTarget?
@@ -520,9 +525,8 @@ final class LocalEPUBComicFormat: LocalComicFormat {
         var startProgress: Float = 0
         if initialChapter == nil, loader.spineIndex(chapterIndex) == book.chapterIndex {
             let count = openingManifest.pages.count
-            let ratio = book.progression.isFinite ? min(max(book.progression, 0), 1) : 0
-            if count > 1 { startPage = Int((ratio * Double(count - 1)).rounded()) }
-            startProgress = Float(book.comicPageOffset ?? 0)
+            startPage = LocalComicPosition.pageIndex(forProgression: book.progression, pageCount: count)
+            startProgress = Float(LocalComicPosition.clampPageOffset(book.comicPageOffset))
         }
         return LocalComicPreparation(
             source: loader,
@@ -539,21 +543,29 @@ final class LocalEPUBComicFormat: LocalComicFormat {
         _ locator: ComicReaderLocator,
         book: LocalBook,
         library: LocalBookLibrary,
-        refreshShelf: Bool
+        refreshShelf: Bool,
+        skipRedundantDiskWriteIfUnchanged: Bool = false
     ) async -> Bool {
         // 存盘用书脊序号：与正文阅读器、旧漫画阅读器同一套位置。
         guard let source, let spine = source.spineIndex(locator.chapterIndex) else { return false }
         let count = max(locator.pageCount, 1)
         let page = min(max(locator.pageIndex, 0), count - 1)
-        let progression = count > 1 ? Double(page) / Double(count - 1) : 0
+        guard let progression = LocalComicPosition.progression(forPageIndex: page, pageCount: count) else {
+            return false
+        }
+        let latestBook = library.books.first(where: { $0.id == book.id }) ?? book
+        let resourcePath = latestBook.chapters.indices.contains(spine) ? latestBook.chapters[spine].path : nil
         return await library.saveProgress(
             id: book.id,
             chapter: spine,
             progression: progression,
-            comicPageOffset: Double(locator.progressInPage),
+            resourcePath: resourcePath,
+            comicPageOffset: LocalComicPosition.clampPageOffset(Double(locator.progressInPage)),
             refreshShelf: refreshShelf,
             eventTime: Date(),
-            readingUpdateSource: .actualReading
+            readingUpdateSource: .actualReading,
+            mediaKind: "comic",
+            skipRedundantDiskWriteIfUnchanged: skipRedundantDiskWriteIfUnchanged
         )
     }
 
@@ -606,6 +618,10 @@ struct LocalComicReaderView: View {
     @State private var readingSession = ReadingSessionCoordinator(mediaType: .comic)
     @State private var isVisible = false
     @State private var isClosing = false
+    @State private var autosaveTask: Task<Void, Never>?
+    /// 仅在同一阅读会话已至少成功落盘一次后，才允许后续后台/退出跳过相同坐标的冗余写盘，
+    /// 避免“读在线书后重开本地漫画同页”被本地书库误判为已是最新书而漏刷 `lastReadAt`。
+    @State private var hasPersistedInSession = false
 
     var body: some View {
         ZStack {
@@ -644,6 +660,7 @@ struct LocalComicReaderView: View {
         .onAppear {
             isClosing = false
             isVisible = true
+            hasPersistedInSession = false
             LocalReaderPresentationState.shared.begin()
             viewModel?.activateActualReadingSessionIfNeeded()
             syncReadingSession()
@@ -653,7 +670,11 @@ struct LocalComicReaderView: View {
             endReading()
         }
         .onChangeCompat(of: scenePhase) { phase in
-            if phase == .background { saveProgress(refreshShelf: false) }
+            if phase == .background {
+                autosaveTask?.cancel()
+                autosaveTask = nil
+                saveProgress(refreshShelf: false, skipRedundantDiskWriteIfUnchanged: true)
+            }
             syncReadingSession(phase: phase)
         }
         .onChangeCompat(of: sheet) { _ in syncReadingSession() }
@@ -717,6 +738,10 @@ struct LocalComicReaderView: View {
                 supportsUpscaling: preparation.supportsUpscaling,
                 recordsLocalReading: true
             )
+            viewModel.onProgressUpdate = { [weak viewModel] locator in
+                guard let viewModel, viewModel.canRecordActualReadingProgressSave else { return }
+                scheduleAutosave(locator: locator)
+            }
             self.viewModel = viewModel
             sessionID &+= 1
             viewModel.activateActualReadingSessionIfNeeded()
@@ -737,10 +762,42 @@ struct LocalComicReaderView: View {
 
     // MARK: - 进度与会话
 
-    private func saveProgress(refreshShelf: Bool) {
+    private func scheduleAutosave(locator: ComicReaderLocator) {
+        autosaveTask?.cancel()
+        autosaveTask = Task {
+            try? await Task.sleep(nanoseconds: 1_200_000_000)
+            guard !Task.isCancelled, isVisible, !isClosing,
+                  let viewModel, viewModel.canRecordActualReadingProgressSave,
+                  let format else { return }
+            let effectiveLocator = viewModel.locatorForSave() ?? locator
+            let latestBook = library.books.first(where: { $0.id == book.id }) ?? book
+            let shouldSkipUnchanged = hasPersistedInSession
+            let ok = await format.persist(
+                effectiveLocator,
+                book: latestBook,
+                library: library,
+                refreshShelf: false,
+                skipRedundantDiskWriteIfUnchanged: shouldSkipUnchanged
+            )
+            if ok { hasPersistedInSession = true }
+        }
+    }
+
+    private func saveProgress(refreshShelf: Bool, skipRedundantDiskWriteIfUnchanged: Bool = false) {
         guard let viewModel, viewModel.canRecordActualReadingProgressSave,
               let locator = viewModel.locatorForSave(), let format else { return }
-        Task { await format.persist(locator, book: book, library: library, refreshShelf: refreshShelf) }
+        let latestBook = library.books.first(where: { $0.id == book.id }) ?? book
+        let shouldSkipUnchanged = skipRedundantDiskWriteIfUnchanged && hasPersistedInSession
+        Task {
+            let ok = await format.persist(
+                locator,
+                book: latestBook,
+                library: library,
+                refreshShelf: refreshShelf,
+                skipRedundantDiskWriteIfUnchanged: shouldSkipUnchanged
+            )
+            if ok { hasPersistedInSession = true }
+        }
     }
 
     private func syncReadingSession(phase: ScenePhase? = nil) {
@@ -761,7 +818,9 @@ struct LocalComicReaderView: View {
     private func endReading() {
         guard isVisible else { return }
         isVisible = false
-        saveProgress(refreshShelf: true)
+        autosaveTask?.cancel()
+        autosaveTask = nil
+        saveProgress(refreshShelf: true, skipRedundantDiskWriteIfUnchanged: true)
         viewModel?.invalidateActualReadingSession()
         readingSession.end()
     }

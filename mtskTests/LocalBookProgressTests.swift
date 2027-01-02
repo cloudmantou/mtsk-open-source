@@ -421,4 +421,108 @@ struct LocalBookProgressTests {
         #expect(updated.chapterIndex == 4)
         #expect(updated.textOffset == 48)
     }
+
+    /// D08：等时间戳 `updateProgress` 必须合入内存缓存并在全量保存与重启后保留；
+    /// 相同已确认位置重复提交（`skipRedundantDiskWriteIfUnchanged: true`）跳过冗余写盘但保留最新阅读语义。
+    @MainActor
+    @Test func equalTimestampUpdatePersistsThroughSaveAndRestartAndSkipsRedundantUnchangedWrites() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("local-progress-d08-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer {
+            try? FileManager.default.removeItem(at: root)
+            LastActualReadingStore.shared.clear()
+        }
+        LastActualReadingStore.shared.clear()
+
+        let fileA = root.appendingPathComponent("book-a.txt")
+        let fileB = root.appendingPathComponent("book-b.txt")
+        try Data((1...5).map { "第\($0)章\n甲书第\($0)章正文内容。" }.joined(separator: "\n").utf8).write(to: fileA)
+        try Data((1...3).map { "第\($0)章\n乙书第\($0)章正文内容。" }.joined(separator: "\n").utf8).write(to: fileB)
+
+        let writeCounter = LockedProgressWriteCounter()
+        let libURL = root.appendingPathComponent("Library", isDirectory: true)
+        let library = LocalBookLibrary(
+            rootURL: libURL,
+            progressWriter: { data, url in
+                writeCounter.increment()
+                try data.write(to: url, options: .atomic)
+            }
+        )
+        await library.load()
+        try await library.importFile(fileA)
+        try await library.importFile(fileB)
+        let bookA = try #require(library.books.first { $0.title == "book-a" })
+        let bookB = try #require(library.books.first { $0.title == "book-b" })
+
+        let t1 = Date(timeIntervalSince1970: 1_736_310_000)
+        // 1. 首次在 t1 写入第 1 章，随后在同一时间戳 t1 写入第 4 章（0.75 + comicPageOffset 0.35）。
+        let firstSave = await library.saveProgress(
+            id: bookA.id, chapter: 1, progression: 0.25, resourcePath: "c1",
+            textOffset: nil, comicPageOffset: 0.1, refreshShelf: true, eventTime: t1
+        )
+        #expect(firstSave)
+        let sameTimeSave = await library.saveProgress(
+            id: bookA.id, chapter: 4, progression: 0.75, resourcePath: "c4",
+            textOffset: nil, comicPageOffset: 0.35, refreshShelf: true, eventTime: t1
+        )
+        #expect(sameTimeSave)
+        let inMemoryAfterSameTime = try #require(library.books.first { $0.id == bookA.id })
+        #expect(inMemoryAfterSameTime.chapterIndex == 4, "等时间戳更新必须立即合入 cachedBooks")
+        #expect(inMemoryAfterSameTime.progression == 0.75)
+        #expect(inMemoryAfterSameTime.comicPageOffset == 0.35)
+
+        // 2. 相同位置重复提交（模拟退后台后立刻退出）：跳过冗余写盘，不增加写盘次数。
+        let writesBeforeRedundant = writeCounter.value
+        let redundantSave = await library.saveProgress(
+            id: bookA.id, chapter: 4, progression: 0.75, resourcePath: "c4",
+            textOffset: nil, comicPageOffset: 0.35, refreshShelf: true,
+            eventTime: t1.addingTimeInterval(5),
+            skipRedundantDiskWriteIfUnchanged: true
+        )
+        #expect(redundantSave)
+        #expect(writeCounter.value == writesBeforeRedundant, "已是最新阅读书且坐标未变时应跳过冗余 progress.json 写盘")
+
+        // 3. 切去读 B 后再以相同坐标读 A：A 不再是最晚阅读书，必须落盘更新 lastReadAt 以恢复最近阅读归属。
+        _ = await library.saveProgress(
+            id: bookB.id, chapter: 1, progression: 0.5, resourcePath: nil,
+            textOffset: 20, refreshShelf: true, eventTime: t1.addingTimeInterval(10)
+        )
+        let writesBeforeReopenA = writeCounter.value
+        let reopenA = await library.saveProgress(
+            id: bookA.id, chapter: 4, progression: 0.75, resourcePath: "c4",
+            textOffset: nil, comicPageOffset: 0.35, refreshShelf: true,
+            eventTime: t1.addingTimeInterval(20),
+            skipRedundantDiskWriteIfUnchanged: true
+        )
+        #expect(reopenA)
+        #expect(writeCounter.value == writesBeforeReopenA + 1, "切换回读另一本书后相同坐标仍须落盘刷新最近阅读时间")
+
+        // 4. 触发全量 save（修改简介并清理 progress.json）后重启加载：等时间戳写入的新位置完整保留。
+        try await library.updateIntroduction(id: bookA.id, text: "保留等时间戳进度")
+        let reloaded = LocalBookLibrary(rootURL: libURL)
+        await reloaded.load()
+        let persistedA = try #require(reloaded.books.first { $0.id == bookA.id })
+        #expect(persistedA.chapterIndex == 4)
+        #expect(persistedA.progression == 0.75)
+        #expect(persistedA.comicPageOffset == 0.35)
+        #expect(persistedA.lastReadAt == t1.addingTimeInterval(20))
+    }
+}
+
+private final class LockedProgressWriteCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var storage = 0
+
+    var value: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return storage
+    }
+
+    func increment() {
+        lock.lock()
+        storage += 1
+        lock.unlock()
+    }
 }

@@ -3,6 +3,7 @@
 //  mtsk
 //
 
+import Combine
 import SwiftUI
 
 @MainActor
@@ -34,6 +35,32 @@ extension DependencyContainer {
             }
         )
     }
+
+    var catalogCacheMarksDependencies: CatalogCacheMarksDependencies {
+        let repository = cacheRepository
+        return CatalogCacheMarksDependencies(
+            loadCachedChapterIDs: { sourceID, chapters, fallbackBookURL in
+                (try? await repository.cachedChapterIDs(
+                    sourceID: sourceID,
+                    chapters: chapters,
+                    fallbackBookURL: fallbackBookURL
+                )) ?? []
+            },
+            changesPublisher: { sourceID in
+                NotificationCenter.default.publisher(for: SQLiteCacheRepository.chapterContentDidChange)
+                    .filter { [weak repository] note in
+                        guard let repository,
+                              (note.object as? SQLiteCacheRepository) === repository else {
+                            return false
+                        }
+                        let changedSource = note.userInfo?["sourceID"] as? String
+                        return changedSource == nil || changedSource == sourceID
+                    }
+                    .map { _ in () }
+                    .eraseToAnyPublisher()
+            }
+        )
+    }
 }
 
 extension View {
@@ -42,6 +69,6 @@ extension View {
     func appContainerEnvironment(_ container: DependencyContainer) -> some View {
         environmentObject(container)
             .environment(\.coverImageDependencies, container.coverImageDependencies)
-            .environment(\.catalogCacheRepository, container.cacheRepository)
+            .environment(\.catalogCacheMarksDependencies, container.catalogCacheMarksDependencies)
     }
 }

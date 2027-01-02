@@ -197,6 +197,17 @@ final class DependencyContainer: ObservableObject {
         comicImageCache: ComicImageCache(),
         prepareSourceRemoval: { [weak self] bookID, catalogURL in
             await self?.prepareLegadoShelfRemoval(bookID: bookID, catalogURL: catalogURL)
+        },
+        abandonReadAloudSession: { bookID in
+            await ReadAloudSessionStore.shared.abandonResume(for: bookID)
+        }
+    )
+    lazy var removeLocalBookUseCase = RemoveLocalBookUseCase(
+        readAloudProgressRepository: readAloudProgressRepository,
+        bookmarkRepository: bookmarkRepository,
+        bookAnnotationRepository: bookAnnotationRepository,
+        abandonReadAloudSession: { bookID in
+            await ReadAloudSessionStore.shared.abandonResume(for: bookID)
         }
     )
     let fetchBookshelfUseCase: FetchBookshelfUseCase
@@ -743,8 +754,15 @@ final class DependencyContainer: ObservableObject {
             onReadingDataChange?()
             readingWidgets?.refresh()
         }
-        self.progressRepository = SQLiteProgressRepository(database: database, didSave: progressChanged,
-            didRemove: { readingWidgets?.refresh() })
+        let activeBookshelfGroupID: @Sendable () -> String? = {
+            BookshelfCustomGroups.activeCustomGroupID()
+        }
+        self.progressRepository = SQLiteProgressRepository(
+            database: database,
+            didSave: progressChanged,
+            didRemove: { readingWidgets?.refresh() },
+            activeGroupIDProvider: activeBookshelfGroupID
+        )
         self.readAloudProgressRepository = SQLiteReadAloudProgressRepository(database: database)
         self.comicManifestRepository = SQLiteComicManifestRepository(database: database)
         self.comicReadingProgressRepository = SQLiteComicReadingProgressRepository(database: database, didSaveProgress: progressChanged)
@@ -754,7 +772,10 @@ final class DependencyContainer: ObservableObject {
         self.bookAnnotationRepository = SQLiteBookAnnotationRepository(database: database, didSave: onReadingDataChange)
         self.bookCategoryRepository = SQLiteBookCategoryRepository(database: database)
         self.readingStatsRepository = SQLiteReadingStatsRepository(database: database)
-        self.bookshelfRemovalRepository = SQLiteBookshelfRemovalRepository(database: database)
+        self.bookshelfRemovalRepository = SQLiteBookshelfRemovalRepository(
+            database: database,
+            didRemove: { readingWidgets?.refresh() }
+        )
         self.sourceSwitchMigrationRepository = SQLiteSourceSwitchMigrationRepository(database: database)
         self.validator = SourceValidator(environment: environment)
         self.normalizer = SourceNormalizer()
@@ -781,7 +802,8 @@ final class DependencyContainer: ObservableObject {
             progressRepository: progressRepository
         )
         self.promoteBookToBookshelfUseCase = PromoteBookToBookshelfUseCase(
-            progressRepository: progressRepository
+            progressRepository: progressRepository,
+            activeGroupIDProvider: activeBookshelfGroupID
         )
         self.fetchBookshelfUseCase = FetchBookshelfUseCase(
             progressRepository: progressRepository,
@@ -802,6 +824,12 @@ final class DependencyContainer: ObservableObject {
             },
             markCacheSanitizeCompleted: {
                 try? await migrationDatabase.markMigrationApplied(SanitizeReadingDataUseCase.cacheSanitizeMigrationID)
+            },
+            isProgressSanitizeCompleted: {
+                (try? await migrationDatabase.hasAppliedMigration(SanitizeReadingDataUseCase.progressSanitizeMigrationID)) ?? false
+            },
+            markProgressSanitizeCompleted: {
+                try? await migrationDatabase.markMigrationApplied(SanitizeReadingDataUseCase.progressSanitizeMigrationID)
             }
         )
         // Heavy objects (JSRuntime, WebViewRunner, SourceActionRunner, network UseCases)

@@ -160,12 +160,15 @@ final class LocalMOBIComicFormat: LocalComicFormat {
                 title: book.title
             )
         ]
+        let startProgress: Float = initialChapter == nil
+            ? Float(LocalComicPosition.clampPageOffset(book.comicPageOffset))
+            : 0
         return LocalComicPreparation(
             source: loader,
             chapters: chapters,
             startChapter: 0,
             startPage: start,
-            startProgress: 0,
+            startProgress: startProgress,
             supportsUpscaling: true
         )
     }
@@ -175,20 +178,24 @@ final class LocalMOBIComicFormat: LocalComicFormat {
         _ locator: ComicReaderLocator,
         book: LocalBook,
         library: LocalBookLibrary,
-        refreshShelf: Bool
+        refreshShelf: Bool,
+        skipRedundantDiskWriteIfUnchanged: Bool = false
     ) async -> Bool {
         let page = max(0, locator.pageIndex)
-        let samePage = page == book.chapterIndex
+        let latest = library.books.first(where: { $0.id == book.id }) ?? book
+        let samePage = page == latest.chapterIndex
         return await library.saveProgress(
             id: book.id,
             chapter: page,
-            progression: samePage ? book.progression : 0,
-            resourcePath: samePage ? book.lastResourcePath : nil,
-            textOffset: samePage ? book.textOffset : nil,
-            comicPageOffset: 0,
+            progression: samePage ? latest.progression : 0,
+            resourcePath: samePage ? latest.lastResourcePath : nil,
+            textOffset: samePage ? latest.textOffset : nil,
+            comicPageOffset: LocalComicPosition.clampPageOffset(Double(locator.progressInPage)),
             refreshShelf: refreshShelf,
             eventTime: Date(),
-            readingUpdateSource: .actualReading
+            readingUpdateSource: .actualReading,
+            mediaKind: "comic",
+            skipRedundantDiskWriteIfUnchanged: skipRedundantDiskWriteIfUnchanged
         )
     }
 

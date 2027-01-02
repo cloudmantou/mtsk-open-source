@@ -34,14 +34,19 @@ struct FetchBookshelfUseCase {
     ///   （封面缓存、整本目录、书源类型）之前先交出去。补全要解码每本书的缓存目录，书多、目录长时
     ///   要好几秒；首屏先显示这一版，不用对着空白等。临时行没有书源类型，不能用来决定打开哪种阅读器。
     /// 书架要显示全部书：原来默认 100，超过 100 本时更早的书在书架和分组里都看不到、也没法管理。
-    /// 与备份、书架计数用的上限一致。
+    /// 旧版默认条数常量（保留兼容引用）；常规完整书架加载默认不设 10,000 静默截断（B16 / D03）。
     static let shelfLimit = 10_000
 
     func execute(
-        limit: Int = FetchBookshelfUseCase.shelfLimit,
+        limit: Int? = nil,
         onProvisional: (@MainActor ([BookshelfItemViewData]) -> Void)? = nil
     ) async throws -> [BookshelfItemViewData] {
-        let progressEntries = try await progressRepository.fetchBookshelfProgress(limit: limit)
+        let progressEntries: [BookshelfProgressSnapshot]
+        if let limit {
+            progressEntries = try await progressRepository.fetchBookshelfProgress(limit: limit)
+        } else {
+            progressEntries = try await progressRepository.fetchAllBookshelfProgress()
+        }
         guard !progressEntries.isEmpty else { return [] }
 
         // 临时行先带上书自己记的封面路径（本地书的封面只有它），不查文件是否还在：补全时再核对。

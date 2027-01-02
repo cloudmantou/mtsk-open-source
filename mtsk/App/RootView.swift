@@ -2541,11 +2541,20 @@ struct RootView: View {
             autoResumeLaunchTask = nil
             didAttemptAutoResumeOnLaunch = true
             if let bookID = SpotlightBookIdentifier.onlineBookID(from: identifier) {
-                guard let item = bookshelfViewModel.books.first(where: { $0.bookID == bookID }) else {
-                    appState.showToast(String(localized: "这本书可能已被移出书架"))
+                if let item = bookshelfViewModel.books.first(where: { $0.bookID == bookID }) {
+                    presentReaderRoute(bookID: item.bookID, sourceID: item.sourceID)
                     return
                 }
-                presentReaderRoute(bookID: item.bookID, sourceID: item.sourceID)
+                Task { @MainActor in
+                    // B16 / D03：内存列表未命中时回查数据库单书在架记录，确保大书架或分段加载下系统搜索回跳不断链。
+                    guard let item = try? await container.fetchBookshelfUseCase.item(forBookID: bookID) else {
+                        appState.showToast(String(localized: "这本书可能已被移出书架"))
+                        return
+                    }
+                    if !presentAudioBookIfNeeded(item) {
+                        navigationCoordinator.present(.reader(bookID: item.bookID, sourceID: item.sourceID, locator: nil))
+                    }
+                }
                 return
             }
             if let bookID = SpotlightBookIdentifier.localBookID(from: identifier) {

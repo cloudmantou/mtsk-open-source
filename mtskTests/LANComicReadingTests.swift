@@ -74,7 +74,7 @@ struct LANComicReadingTests {
         #expect(LANComicReading.revision(locator: base, general: movedGeneral) != baseRevision)
     }
 
-    /// 本地书版本摘要必须包含漫画页内比例：手机端漫画阅读器移动后旧版本提交要被拒绝。
+    /// 本地书版本摘要必须包含漫画页内比例与章内进度：手机端任一移动后旧版本提交要被拒绝。
     @MainActor
     @Test func localRevisionIncludesComicPageOffset() {
         var book = LocalBook(
@@ -86,6 +86,104 @@ struct LANComicReadingTests {
         let withoutOffset = LANReadingService.localRevision(book)
         book.comicPageOffset = 0.42
         #expect(LANReadingService.localRevision(book) != withoutOffset)
+
+        // 同章翻页改变 progression 但 comicPageOffset 仍为 0 时版本也必须变化。
+        book.comicPageOffset = 0
+        book.progression = 0.25
+        let atPage1 = LANReadingService.localRevision(book)
+        book.progression = 0.75
+        let atPage3 = LANReadingService.localRevision(book)
+        #expect(atPage1 != atPage3)
+    }
+
+    /// D08 / C01：第 8 章 5 图第 4 张（索引 3）往返、前插前 7 章零漂移、
+    /// 不同路径同文件名与重复图修订不碰撞、重导新时间戳失效旧页表。
+    @MainActor
+    @Test func localComicD08Chapter8PrependStabilityAndPathAwareRevision() throws {
+        let ch8Only: [LocalComicPages.Page] = (0..<5).map { idx in
+            LocalComicPages.Page(
+                id: idx,
+                chapterIndex: 8,
+                url: URL(fileURLWithPath: "/tmp/contents/ch8/00\(idx).jpg"),
+                aspectRatio: 0.7,
+                positionInChapter: idx,
+                relativePath: "ch8/00\(idx).jpg"
+            )
+        }
+        let progression = try LANComicReading.localProgression(pages: ch8Only, index: 8, page: 3)
+        #expect(progression == 0.75)
+        #expect(LANComicReading.localResumePage(pages: ch8Only, chapter: 8, progression: progression) == 3)
+
+        // 在第 8 章之前补齐前 7 章（共 28 页），全局 id 全部偏移，章内恢复仍精确落回索引 3。
+        var prepended: [LocalComicPages.Page] = []
+        var nextID = 0
+        for chapter in 0..<8 {
+            for img in 0..<4 {
+                prepended.append(LocalComicPages.Page(
+                    id: nextID,
+                    chapterIndex: chapter,
+                    url: URL(fileURLWithPath: "/tmp/contents/ch\(chapter)/00\(img).jpg"),
+                    aspectRatio: 0.7,
+                    positionInChapter: img,
+                    relativePath: "ch\(chapter)/00\(img).jpg"
+                ))
+                nextID += 1
+            }
+        }
+        for (idx, page) in ch8Only.enumerated() {
+            prepended.append(LocalComicPages.Page(
+                id: nextID + idx,
+                chapterIndex: 8,
+                url: page.url,
+                aspectRatio: page.aspectRatio,
+                positionInChapter: idx,
+                relativePath: page.relativePath
+            ))
+        }
+        #expect(LANComicReading.localResumePage(pages: prepended, chapter: 8, progression: 0.75) == 3)
+        #expect(try LANComicReading.localProgression(pages: prepended, index: 8, page: 3) == 0.75)
+
+        // 不同路径同文件名（vol1/001.jpg vs vol2/001.jpg）与重复出现图片不得碰撞页表版本。
+        let t1 = Date(timeIntervalSince1970: 1_736_300_000)
+        var book = LocalBook(
+            id: "comic-rev-book",
+            title: "修订测试",
+            author: "",
+            format: .epub,
+            chapters: [LocalBook.Chapter(path: "text/c0.xhtml", title: "第一章")],
+            navigation: [],
+            coverPath: nil,
+            importedAt: t1
+        )
+        let pageVol1 = LocalComicPages.Page(
+            id: 0, chapterIndex: 0,
+            url: URL(fileURLWithPath: "/tmp/contents/vol1/001.jpg"),
+            aspectRatio: 0.7, positionInChapter: 0, relativePath: "vol1/001.jpg"
+        )
+        let pageVol2 = LocalComicPages.Page(
+            id: 0, chapterIndex: 0,
+            url: URL(fileURLWithPath: "/tmp/contents/vol2/001.jpg"),
+            aspectRatio: 0.7, positionInChapter: 0, relativePath: "vol2/001.jpg"
+        )
+        let pageVol1Dup = LocalComicPages.Page(
+            id: 1, chapterIndex: 0,
+            url: URL(fileURLWithPath: "/tmp/contents/vol1/001.jpg"),
+            aspectRatio: 0.7, positionInChapter: 1, relativePath: "vol1/001.jpg"
+        )
+        let rev1 = LANComicReading.localPagesRevision(book: book, index: 0, pages: [pageVol1])
+        let rev2 = LANComicReading.localPagesRevision(book: book, index: 0, pages: [pageVol2])
+        let revDup = LANComicReading.localPagesRevision(book: book, index: 0, pages: [pageVol1, pageVol1Dup])
+        #expect(rev1 != rev2)
+        #expect(rev1 != revDup)
+
+        // 重导新 importedAt 必须改变页表版本。
+        book = LocalBook(
+            id: book.id, title: book.title, author: book.author, format: .epub,
+            chapters: book.chapters, navigation: [], coverPath: nil,
+            importedAt: t1.addingTimeInterval(600)
+        )
+        let revReimported = LANComicReading.localPagesRevision(book: book, index: 0, pages: [pageVol1])
+        #expect(revReimported != rev1)
     }
 
     /// 网页基于章节 0 第 2 页打开后，手机端漫画阅读器先保存了新位置：

@@ -581,9 +581,19 @@ final class LANReadingService: ObservableObject {
         return books.first { $0.id == nativeID && $0.pendingArchiveRestore != true }
     }
 
-    /// 本地书版本摘要：漫画页内比例也参与，手机端漫画阅读器移动位置后旧版本提交会被拒绝。
+    /// 本地书版本摘要：章内进度、资源路径与漫画页内比例均参与，手机端任一位置移动后旧版本提交均会被拒绝。
     static func localRevision(_ book: LocalBook) -> String {
-        LANReadingContent.digest("\(book.id)|\(book.lastReadAt?.timeIntervalSince1970 ?? 0)|\(book.chapterIndex)|\(book.textOffset ?? -1)|\(book.comicPageOffset ?? -1)")
+        LANReadingContent.digest(
+            LocalComicPosition.localBookRevisionPayload(
+                bookID: book.id,
+                lastReadAt: book.lastReadAt,
+                chapterIndex: book.chapterIndex,
+                progression: book.progression,
+                lastResourcePath: book.lastResourcePath,
+                textOffset: book.textOffset,
+                comicPageOffset: book.comicPageOffset
+            )
+        )
     }
 
     /// 书架封面：本地书（小说与漫画）读本书目录内的封面文件；
@@ -901,7 +911,8 @@ final class LANReadingService: ObservableObject {
                 guard Self.localRevision(book) == baseRevision else { throw LANReadingError.conflict }
                 let progression = try LANComicReading.localProgression(pages: opened.pages, index: index, page: page)
                 let updated = try await self.library.saveSharedProgress(expected: book, chapter: index, progression: progression,
-                    resourcePath: book.chapters[index].path, textOffset: nil, comicPageOffset: fraction, permit: permit)
+                    resourcePath: book.chapters[index].path, textOffset: nil, comicPageOffset: fraction, permit: permit,
+                    mediaKind: "comic")
                 return LANProgressResult(revision: Self.localRevision(updated), updatedAt: updated.lastReadAt ?? Date())
             }
         case .onlineComic(let summary):

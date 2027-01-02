@@ -189,27 +189,111 @@ final class ReadingHistoryViewModel: ObservableObject {
     }
 
     private var loadRevision = 0
+    private var loadsInFlight = 0
+    private var isApplyingIncrementalRefresh = false
+    private var hasLoadedSnapshot = false
+    private var lastLoadedLimit = Int.max
+    private var pendingFullReload = false
+    private var pendingAffectedBookIDs = Set<String>()
+    private var pendingLocalRefresh = false
+    private var cachedSourceMap: [String: SourceSummary] = [:]
     private var coalescedReloadTask: Task<Void, Never>?
     static let reloadCoalescingNanoseconds: UInt64 = 150_000_000
 
-    /// 合并短时间内的书架变更广播，并在直接触发 `load()` 时自动取消排队中的重复重载。
+    /// 按书架事件增量合并刷新（B17 / D05）：
+    /// - 单书进度更新、增改与移除按 ID 合并，仅查询受影响书籍，不触发全量三表重载；
+    /// - `.bulkReload` 或无载荷旧通知触发全量重载；
+    /// - 本地书 ID 变更仅做内存态本地书重排，零在线 SQLite 查询。
+    func requestChange(_ event: BookshelfChangeEvent, limit: Int? = nil) {
+        if let limit {
+            lastLoadedLimit = limit
+        }
+        switch event {
+        case .bulkReload:
+            pendingFullReload = true
+            pendingAffectedBookIDs.removeAll()
+            pendingLocalRefresh = false
+        case .progressUpdated(let rawID), .bookUpserted(let rawID), .bookRemoved(let rawID):
+            let bookID = rawID.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !bookID.isEmpty else {
+                pendingFullReload = true
+                pendingAffectedBookIDs.removeAll()
+                pendingLocalRefresh = false
+                break
+            }
+            if !pendingFullReload {
+                if isKnownLocalBookID(bookID) {
+                    pendingLocalRefresh = true
+                } else {
+                    pendingAffectedBookIDs.insert(bookID)
+                }
+            }
+        }
+        scheduleCoalescedRefreshIfNeeded()
+    }
+
+    /// 合并短时间内的书架变更广播（旧入口兼容，等价于 `.bulkReload`）。
     func requestReload(limit: Int = .max) {
+        requestChange(.bulkReload, limit: limit)
+    }
+
+    private var hasPendingRefresh: Bool {
+        pendingFullReload || pendingLocalRefresh || !pendingAffectedBookIDs.isEmpty
+    }
+
+    private func scheduleCoalescedRefreshIfNeeded() {
+        // 全量加载或增量补丁进行中时先暂存事件，待当前操作收尾后立即排空补刷，不丢失期间变更也不乱序覆盖。
+        guard loadsInFlight == 0, !isApplyingIncrementalRefresh else { return }
         coalescedReloadTask?.cancel()
         coalescedReloadTask = Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: Self.reloadCoalescingNanoseconds)
             guard !Task.isCancelled, let self else { return }
             self.coalescedReloadTask = nil
-            await self.load(limit: limit)
+            await self.drainPendingRefresh()
+        }
+    }
+
+    private func drainPendingRefresh() async {
+        guard loadsInFlight == 0, !isApplyingIncrementalRefresh else { return }
+        if pendingFullReload || !hasLoadedSnapshot || lastLoadedLimit < .max {
+            guard hasPendingRefresh else { return }
+            pendingFullReload = false
+            pendingAffectedBookIDs.removeAll()
+            pendingLocalRefresh = false
+            await load(limit: lastLoadedLimit)
+            return
+        }
+
+        let affectedIDs = pendingAffectedBookIDs
+        let shouldRefreshLocal = pendingLocalRefresh
+        pendingAffectedBookIDs.removeAll()
+        pendingLocalRefresh = false
+
+        if !affectedIDs.isEmpty {
+            await applyIncrementalOnlineRefresh(bookIDs: affectedIDs, alsoRefreshLocal: shouldRefreshLocal)
+        } else if shouldRefreshLocal {
+            refreshLocalBooks()
         }
     }
 
     func load(limit: Int = .max) async {
         coalescedReloadTask?.cancel()
         coalescedReloadTask = nil
+        pendingFullReload = false
+        pendingAffectedBookIDs.removeAll()
+        pendingLocalRefresh = false
+        lastLoadedLimit = limit
         loadRevision += 1
         let revision = loadRevision
+        loadsInFlight += 1
         isLoading = true
-        defer { if revision == loadRevision { isLoading = false } }
+        defer {
+            loadsInFlight = max(0, loadsInFlight - 1)
+            if revision == loadRevision { isLoading = false }
+            if loadsInFlight == 0, !isApplyingIncrementalRefresh, hasPendingRefresh {
+                scheduleCoalescedRefreshIfNeeded()
+            }
+        }
 
         do {
             async let snapshotsTask = progressRepository.fetchAllProgress(limit: limit)
@@ -220,12 +304,14 @@ final class ReadingHistoryViewModel: ObservableObject {
 
             let snapshots = try await snapshotsTask
             let sources = await sourcesTask
+            let customCoverPaths = await Self.resolveCustomCoverPaths(for: snapshots)
             guard revision == loadRevision else { return }
 
             let sourceMap = Dictionary(sources.map { ($0.alias, $0) }, uniquingKeysWith: { first, _ in first })
+            cachedSourceMap = sourceMap
 
             var combined: [ReadingHistoryItem] = snapshots.compactMap { snapshot in
-                makeOnlineItem(snapshot: snapshot, sourceMap: sourceMap)
+                makeOnlineItem(snapshot: snapshot, sourceMap: sourceMap, customCoverPaths: customCoverPaths)
             }
 
             if let localBooks = localBookLibrary?.books {
@@ -234,17 +320,140 @@ final class ReadingHistoryViewModel: ObservableObject {
                 }
             }
 
-            combined.sort { lhs, rhs in
-                if lhs.lastReadAt != rhs.lastReadAt {
-                    return lhs.lastReadAt > rhs.lastReadAt
-                }
-                return lhs.title < rhs.title
-            }
+            Self.sortHistoryItems(&combined)
             items = combined
+            hasLoadedSnapshot = true
         } catch {
             guard revision == loadRevision, !Task.isCancelled else { return }
             actionMessage = String(localized: "加载阅读足迹失败：\(error.localizedDescription)")
         }
+    }
+
+    /// 仅刷新本地书条目（从本地阅读器返回或收到本地书进度广播时调用，零在线 SQLite 查询，B17 / D05）。
+    func refreshLocalBooks() {
+        guard hasLoadedSnapshot else {
+            if loadsInFlight > 0 {
+                pendingLocalRefresh = true
+            } else {
+                requestReload(limit: lastLoadedLimit)
+            }
+            return
+        }
+        var updated = items.filter { !$0.isLocal }
+        if let localBooks = localBookLibrary?.books {
+            for book in localBooks where book.lastReadAt != nil {
+                updated.append(makeLocalItem(book: book))
+            }
+        }
+        Self.sortHistoryItems(&updated)
+        items = updated
+    }
+
+    /// 增量刷新指定在线书籍 ID 集合；查到的更新/插入，未查到的移除，查询失败保留旧行（B17 / D05）。
+    func refreshOnlineBooks(bookIDs: Set<String>) async {
+        let normalized = Set(bookIDs.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty })
+        guard !normalized.isEmpty else { return }
+        guard hasLoadedSnapshot, loadsInFlight == 0, !isApplyingIncrementalRefresh, lastLoadedLimit == .max else {
+            for id in normalized {
+                requestChange(.progressUpdated(bookID: id))
+            }
+            return
+        }
+        pendingAffectedBookIDs.subtract(normalized)
+        if !hasPendingRefresh {
+            coalescedReloadTask?.cancel()
+            coalescedReloadTask = nil
+        }
+        await applyIncrementalOnlineRefresh(bookIDs: normalized, alsoRefreshLocal: false)
+    }
+
+    private func applyIncrementalOnlineRefresh(bookIDs: Set<String>, alsoRefreshLocal: Bool) async {
+        guard !bookIDs.isEmpty else { return }
+        let capturedRevision = loadRevision
+        isApplyingIncrementalRefresh = true
+        defer {
+            isApplyingIncrementalRefresh = false
+            if loadsInFlight == 0, hasPendingRefresh {
+                scheduleCoalescedRefreshIfNeeded()
+            }
+        }
+        do {
+            async let snapshotsTask = progressRepository.fetchProgress(bookIDs: Array(bookIDs))
+            async let sourcesTask: [SourceSummary]? = {
+                guard let sourceRepository else { return nil }
+                return try? await sourceRepository.fetchSummaries()
+            }()
+            let snapshots = try await snapshotsTask
+            let freshSources = await sourcesTask
+            let customCoverPaths = await Self.resolveCustomCoverPaths(for: snapshots)
+            guard capturedRevision == loadRevision, !Task.isCancelled else { return }
+
+            if let freshSources {
+                cachedSourceMap = Dictionary(freshSources.map { ($0.alias, $0) }, uniquingKeysWith: { first, _ in first })
+            }
+            let snapshotsByID = Dictionary(snapshots.map { ($0.entry.bookID, $0) }, uniquingKeysWith: { _, latest in latest })
+
+            var updated: [ReadingHistoryItem] = items.filter { item in
+                if alsoRefreshLocal && item.isLocal { return false }
+                if let onlineID = item.onlineBookID, bookIDs.contains(onlineID) { return false }
+                return true
+            }
+            for bookID in bookIDs {
+                if let snapshot = snapshotsByID[bookID],
+                   let built = makeOnlineItem(
+                       snapshot: snapshot,
+                       sourceMap: cachedSourceMap,
+                       customCoverPaths: customCoverPaths
+                   ) {
+                    updated.append(built)
+                }
+            }
+            if alsoRefreshLocal, let localBooks = localBookLibrary?.books {
+                for book in localBooks where book.lastReadAt != nil {
+                    updated.append(makeLocalItem(book: book))
+                }
+            }
+            Self.sortHistoryItems(&updated)
+            items = updated
+        } catch {
+            // 单书/批量查询失败时保留旧行，绝不误判为删除。
+        }
+    }
+
+    private func isKnownLocalBookID(_ bookID: String) -> Bool {
+        if LocalBook.isValidID(bookID) || LocalBookReadAloudSource.isLocalBookID(bookID) {
+            return true
+        }
+        return localBookLibrary?.books.contains { $0.id == bookID } ?? false
+    }
+
+    private static func sortHistoryItems(_ items: inout [ReadingHistoryItem]) {
+        items.sort { lhs, rhs in
+            if lhs.lastReadAt != rhs.lastReadAt {
+                return lhs.lastReadAt > rhs.lastReadAt
+            }
+            return lhs.title < rhs.title
+        }
+    }
+
+    /// 离线于主线程校验自定义封面文件存在性，避免大量足迹刷新时阻塞主线程磁盘 stat。
+    private static func resolveCustomCoverPaths(
+        for snapshots: [BookshelfProgressSnapshot]
+    ) async -> [String: String] {
+        let uniqueNames = Array(Set(snapshots.compactMap(\.customCover).filter { !$0.isEmpty }))
+        guard !uniqueNames.isEmpty else { return [:] }
+        return await Task.detached(priority: .userInitiated) {
+            var resolved: [String: String] = [:]
+            resolved.reserveCapacity(uniqueNames.count)
+            let fm = FileManager.default
+            for name in uniqueNames {
+                if let url = BookCustomCoverFiles.url(for: name),
+                   fm.fileExists(atPath: url.path) {
+                    resolved[name] = url.path
+                }
+            }
+            return resolved
+        }.value
     }
 
     func addToBookshelf(_ item: ReadingHistoryItem) async {
@@ -263,7 +472,7 @@ final class ReadingHistoryViewModel: ObservableObject {
                 listenChapterTitle: chapterTitle,
                 updatedAt: nowProvider()
             )
-            await load()
+            await refreshOnlineBooks(bookIDs: [bookID])
             actionMessage = String(localized: "已将《\(item.title)》加入书架。")
         } catch {
             actionMessage = String(localized: "加入书架失败：\(error.localizedDescription)")
@@ -276,7 +485,7 @@ final class ReadingHistoryViewModel: ObservableObject {
         }
         do {
             _ = try await progressRepository.removeTrialFootprints(bookIDs: [bookID])
-            await load()
+            await refreshOnlineBooks(bookIDs: [bookID])
         } catch {
             actionMessage = String(localized: "删除足迹失败：\(error.localizedDescription)")
         }
@@ -288,7 +497,11 @@ final class ReadingHistoryViewModel: ObservableObject {
         guard !targets.isEmpty else { return }
         do {
             let removed = try await progressRepository.removeTrialFootprints(bookIDs: targets)
-            await load()
+            if targets.count <= 200 && hasLoadedSnapshot && lastLoadedLimit == .max {
+                await refreshOnlineBooks(bookIDs: Set(targets))
+            } else {
+                await load(limit: lastLoadedLimit)
+            }
             actionMessage = String(localized: "已清空 \(removed) 条未入书架的阅读足迹。")
         } catch {
             actionMessage = String(localized: "删除足迹失败：\(error.localizedDescription)")
@@ -398,7 +611,8 @@ final class ReadingHistoryViewModel: ObservableObject {
 
     private func makeOnlineItem(
         snapshot: BookshelfProgressSnapshot,
-        sourceMap: [String: SourceSummary]
+        sourceMap: [String: SourceSummary],
+        customCoverPaths: [String: String]
     ) -> ReadingHistoryItem? {
         let entry = snapshot.entry
         let sourceID = ReadingDataHealth.sourceID(from: entry.bookID)
@@ -424,14 +638,7 @@ final class ReadingHistoryViewModel: ObservableObject {
             fallbackSourceType: storedSource?.sourceType
         )
         let resolvedSourceType = runtimeKind
-        let customCoverPath: String? = {
-            guard let name = snapshot.customCover,
-                  let url = BookCustomCoverFiles.url(for: name),
-                  FileManager.default.fileExists(atPath: url.path) else {
-                return nil
-            }
-            return url.path
-        }()
+        let customCoverPath = snapshot.customCover.flatMap { customCoverPaths[$0] }
         let resolvedLocalCover = customCoverPath
             ?? (entry.coverLocalPath.isEmpty ? nil : entry.coverLocalPath)
         let resolvedCoverURL = entry.coverURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty

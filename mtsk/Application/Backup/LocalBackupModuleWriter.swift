@@ -448,45 +448,34 @@ struct LocalBackupModuleWriter {
         }
     }
 
-    private func preserve(_ existing: String?, fallback: String) -> String {
-        guard let existing, !existing.isEmpty else { return fallback }
-        return existing
-    }
-
     /// 书架和历史共用展示字段，已有章节和定位只能由进度模块更新。
+    /// 在单事务内重读实时记录后再合并，避免恢复任务期间新增的阅读进度被旧快照覆盖（B09 / D02）。
     private func mergeBook(
         _ record: BackupShelfBookRecord,
         addToShelf: Bool,
         state: inout RestoreExecutionState
     ) async throws -> Bool {
-        let existing = state.onlineEntriesByID?[record.bookID]
-        var updatedAt = existing?.updatedAt ?? (addToShelf ? Date(timeIntervalSince1970: 0) : record.updatedAt)
-        if !addToShelf, let existing {
-            let needsDisplayFill = (existing.bookTitle.isEmpty && !record.bookTitle.isEmpty)
-                || (existing.author.isEmpty && !record.author.isEmpty)
-                || (existing.coverURL.isEmpty && !record.coverURL.isEmpty)
-            let canAdvanceTime = !existing.isInBookshelf && record.updatedAt > existing.updatedAt
-                && !LocalBackupRestorePlanBuilder.hasMeaningfulReadingProgress(existing)
-            guard needsDisplayFill || canAdvanceTime else { return false }
-            if canAdvanceTime { updatedAt = record.updatedAt }
-        }
-        let createdAt = existing?.createdAt ?? record.createdAt
-        let entry = ReadingProgressEntry(
+        let input = SelectiveBackupProgressMergeInput(
             bookID: record.bookID,
-            bookTitle: preserve(existing?.bookTitle, fallback: record.bookTitle),
-            author: preserve(existing?.author, fallback: record.author),
-            coverURL: preserve(existing?.coverURL, fallback: record.coverURL),
-            coverLocalPath: existing?.coverLocalPath ?? "",
-            chapterURL: existing?.chapterURL ?? "",
-            chapterTitle: existing?.chapterTitle ?? "",
-            offset: existing?.offset ?? 0,
-            createdAt: addToShelf ? createdAt : min(createdAt, record.createdAt),
-            updatedAt: updatedAt,
-            locator: existing?.locator,
-            isInBookshelf: addToShelf || existing?.isInBookshelf == true
+            bookTitle: record.bookTitle,
+            author: record.author,
+            coverURL: record.coverURL,
+            chapterURL: "",
+            chapterTitle: "",
+            offset: 0,
+            createdAt: record.createdAt,
+            updatedAt: record.updatedAt,
+            locator: nil
         )
-        try await saveOnlineEntry(entry, state: &state)
-        return true
+        let outcome = try await progressRepository.mergeFromSelectiveBackup(
+            input,
+            mode: .shelfBook(addToShelf: addToShelf)
+        )
+        recordMergedOnlineEntry(outcome.entry, state: &state)
+        if case .applied = outcome {
+            return true
+        }
+        return false
     }
 
     private func restoreBookshelf(
@@ -508,8 +497,11 @@ struct LocalBackupModuleWriter {
         }
 
         for book in shelf.onlineBooks {
-            _ = try await mergeBook(book, addToShelf: true, state: &state)
-            restoredOnlineIDs.insert(book.bookID)
+            if try await mergeBook(book, addToShelf: true, state: &state) {
+                restoredOnlineIDs.insert(book.bookID)
+            } else {
+                state.report.skippedItemCount += 1
+            }
         }
 
         if !shelf.onlineExtras.isEmpty {
@@ -657,7 +649,11 @@ struct LocalBackupModuleWriter {
         }
 
         for record in history {
-            if try await mergeBook(record, addToShelf: false, state: &state) { updatedCount += 1 }
+            if try await mergeBook(record, addToShelf: false, state: &state) {
+                updatedCount += 1
+            } else {
+                state.report.skippedItemCount += 1
+            }
         }
     }
 
@@ -747,29 +743,29 @@ struct LocalBackupModuleWriter {
         }
 
         for record in progressPayload.online {
-            let existing = state.onlineEntriesByID?[record.bookID]
-            let hasExistingProgress = existing.map(LocalBackupRestorePlanBuilder.hasMeaningfulReadingProgress) ?? false
-            // 无既有进度（如仅先恢复了书架或历史占位）时可直接补齐进度；已有进度时仅接收更新版本。
-            if let existing, hasExistingProgress, existing.updatedAt >= record.updatedAt {
-                state.report.skippedItemCount += 1
-                continue
-            }
-            let entry = ReadingProgressEntry(
+            let input = SelectiveBackupProgressMergeInput(
                 bookID: record.bookID,
-                bookTitle: preserve(existing?.bookTitle, fallback: record.bookTitle),
-                author: preserve(existing?.author, fallback: record.author),
-                coverURL: preserve(existing?.coverURL, fallback: record.coverURL),
-                coverLocalPath: existing?.coverLocalPath ?? "",
+                bookTitle: record.bookTitle,
+                author: record.author,
+                coverURL: record.coverURL,
                 chapterURL: record.chapterURL,
                 chapterTitle: record.chapterTitle,
                 offset: record.offset,
-                createdAt: existing?.createdAt ?? record.createdAt,
+                createdAt: record.createdAt,
                 updatedAt: record.updatedAt,
-                locator: record.locator,
-                isInBookshelf: existing?.isInBookshelf ?? false
+                locator: record.locator
             )
-            try await saveOnlineEntry(entry, state: &state)
-            onlineCount += 1
+            let outcome = try await progressRepository.mergeFromSelectiveBackup(
+                input,
+                mode: .readingProgress
+            )
+            recordMergedOnlineEntry(outcome.entry, state: &state)
+            switch outcome {
+            case .applied:
+                onlineCount += 1
+            case .skipped:
+                state.report.skippedItemCount += 1
+            }
         }
 
         if !progressPayload.comic.isEmpty {
@@ -1203,8 +1199,7 @@ struct LocalBackupModuleWriter {
 
     private func loadOnlineEntries(state: inout RestoreExecutionState) async throws {
         guard state.onlineEntriesByID == nil else { return }
-        let limit = max(50_000, try await progressRepository.count())
-        let all = try await progressRepository.fetchAll(limit: limit)
+        let all = try await progressRepository.fetchAllUnbounded()
         state.onlineEntriesByID = Dictionary(all.lazy.map { ($0.bookID, $0) }, uniquingKeysWith: { _, latest in latest })
         state.onlineBookIDs = nil
     }
@@ -1221,8 +1216,7 @@ struct LocalBackupModuleWriter {
         return ids
     }
 
-    private func saveOnlineEntry(_ entry: ReadingProgressEntry, state: inout RestoreExecutionState) async throws {
-        try await progressRepository.saveReplacingNewer(entry)
+    private func recordMergedOnlineEntry(_ entry: ReadingProgressEntry, state: inout RestoreExecutionState) {
         state.onlineEntriesByID?[entry.bookID] = entry
         state.onlineBookIDs?.insert(entry.bookID)
     }

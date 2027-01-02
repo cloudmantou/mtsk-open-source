@@ -10,11 +10,16 @@
 
 import Foundation
 
-struct PromoteBookToBookshelfUseCase {
+struct PromoteBookToBookshelfUseCase: Sendable {
     private let progressRepository: ProgressRepositoryProtocol
+    private let activeGroupIDProvider: @Sendable () -> String?
 
-    init(progressRepository: ProgressRepositoryProtocol) {
+    init(
+        progressRepository: ProgressRepositoryProtocol,
+        activeGroupIDProvider: @escaping @Sendable () -> String? = { nil }
+    ) {
         self.progressRepository = progressRepository
+        self.activeGroupIDProvider = activeGroupIDProvider
     }
 
     @discardableResult
@@ -27,33 +32,10 @@ struct PromoteBookToBookshelfUseCase {
         listenChapterURL: String,
         listenChapterTitle: String,
         sourceID: String? = nil,
-        updatedAt: Date = Date()
+        updatedAt: Date = Date(),
+        groupIntent: BookshelfGroupIntent? = nil,
+        ensureBookExtra: Bool = false
     ) async throws -> ReadingProgressEntry {
-        if let existing = try await progressRepository.fetch(bookID: bookID) {
-            if existing.isInBookshelf {
-                return existing
-            }
-            let promoted = ReadingProgressEntry(
-                bookID: existing.bookID,
-                bookTitle: existing.bookTitle,
-                author: existing.author,
-                coverURL: existing.coverURL,
-                coverLocalPath: existing.coverLocalPath,
-                chapterURL: existing.chapterURL,
-                chapterTitle: existing.chapterTitle,
-                offset: existing.offset,
-                createdAt: existing.createdAt,
-                updatedAt: updatedAt,
-                locator: existing.locator,
-                isInBookshelf: true
-            )
-            try await progressRepository.save(promoted)
-            await MainActor.run {
-                BookshelfChangeEvent.post(.bookUpserted(bookID: bookID))
-            }
-            return promoted
-        }
-
         let trimmedSourceID = sourceID?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let initialLocator: ReaderLocator? = trimmedSourceID.isEmpty ? nil : ReaderLocator.legacy(
             bookID: bookID,
@@ -65,24 +47,29 @@ struct PromoteBookToBookshelfUseCase {
             offset: 0,
             updatedAt: updatedAt
         )
-        let entry = ReadingProgressEntry(
+        let seed = BookshelfPromotionSeed(
             bookID: bookID,
             bookTitle: bookTitle,
             author: author,
             coverURL: coverURL,
             coverLocalPath: coverLocalPath ?? "",
-            chapterURL: listenChapterURL,
-            chapterTitle: listenChapterTitle,
-            offset: 0,
-            createdAt: updatedAt,
-            updatedAt: updatedAt,
-            locator: initialLocator,
-            isInBookshelf: true
+            initialChapterURL: listenChapterURL,
+            initialChapterTitle: listenChapterTitle,
+            initialOffset: 0,
+            initialLocator: initialLocator,
+            requestedAt: updatedAt
         )
-        try await progressRepository.save(entry)
-        await MainActor.run {
-            BookshelfChangeEvent.post(.bookUpserted(bookID: bookID))
+        let resolvedIntent = groupIntent ?? .inheritActiveOnFirstAdd(activeGroupIDProvider())
+        let result = try await progressRepository.promoteToBookshelf(
+            seed,
+            groupIntent: resolvedIntent,
+            ensureBookExtra: ensureBookExtra
+        )
+        if result.didPersist {
+            await MainActor.run {
+                BookshelfChangeEvent.post(.bookUpserted(bookID: bookID))
+            }
         }
-        return entry
+        return result.entry
     }
 }

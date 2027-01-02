@@ -274,11 +274,197 @@ struct RecentSourceUsage: Equatable, Sendable {
     let lastReadAt: Date
 }
 
+/// 普通阅读进度保存结果：区分实际落库与因库内已有更新时间戳而被条件写跳过的迟到请求（B07 / D01）。
+enum ProgressWriteOutcome: Equatable, Sendable {
+    case saved(ReadingProgressEntry)
+    case skippedStale(current: ReadingProgressEntry)
+
+    var didPersist: Bool {
+        if case .saved = self { return true }
+        return false
+    }
+}
+
+/// 显式入架时的分组意图（B07 / D01）：区分「明确放入主书架」「放入指定分组」与「首次入架沿用活动组（已在架维持原组）」。
+enum BookshelfGroupIntent: Equatable, Sendable {
+    /// 明确放入默认主书架（清空 `book_extra.group_id = NULL`）。
+    case primary
+    /// 明确放入指定自定义分组。
+    case custom(String)
+    /// 未显式指定目标组：仅当原本未在书架时写入传入的活动分组；已在架书籍维持原分组不变。
+    case inheritActiveOnFirstAdd(String?)
+}
+
+/// 显式入架种子：库内无记录时用此初始资料建行；库内已有试读/在架记录时，事务内重读并保留最新阅读位置与时间。
+struct BookshelfPromotionSeed: Equatable, Sendable {
+    let bookID: String
+    let bookTitle: String
+    let author: String
+    let coverURL: String
+    let coverLocalPath: String
+    let initialChapterURL: String
+    let initialChapterTitle: String
+    let initialOffset: Double
+    let initialLocator: ReaderLocator?
+    let requestedAt: Date
+}
+
+/// 显式入架事务提交结果（B07 / D01）。
+struct BookshelfPromotionResult: Equatable, Sendable {
+    let entry: ReadingProgressEntry
+    let wasAlreadyInBookshelf: Bool
+    let didPersist: Bool
+}
+
+/// 在线听书进度原子条件回写结果（B14 / R3b）。
+enum ReadAloudProgressSyncOutcome: Equatable, Sendable {
+    case saved(ReadingProgressEntry)
+    case skipped
+}
+
+/// 启动数据修复/旧 ID 归一化单事务提交结果（B09 / D02）。
+enum ProgressRepairOutcome: Equatable, Sendable {
+    case repaired(ReadingProgressEntry)
+    /// 扫描后至提交前原记录已被并发修改或删除，跳过以保护最新进度。
+    case skippedConcurrentUpdate
+    /// 归一化后的目标 ID 已存在进度、分组或漫画定位记录，无法安全自动覆盖，保留双方并上报。
+    case skippedTargetConflict(targetBookID: String)
+}
+
+/// 选择性备份恢复对在线进度表的提交时合并模式（B09 / D02）。
+enum SelectiveBackupProgressMergeMode: Equatable, Sendable {
+    /// 书架资料或阅读历史占位合并：保留库内最新阅读章节、偏移与定位。
+    case shelfBook(addToShelf: Bool)
+    /// 阅读进度模块合并：仅当库内尚无有效进度或备份时间严格更新时写入。
+    case readingProgress
+}
+
+/// 选择性备份恢复提交时合并输入载荷（B09 / D02）。
+struct SelectiveBackupProgressMergeInput: Equatable, Sendable {
+    let bookID: String
+    let bookTitle: String
+    let author: String
+    let coverURL: String
+    let chapterURL: String
+    let chapterTitle: String
+    let offset: Double
+    let createdAt: Date
+    let updatedAt: Date
+    let locator: ReaderLocator?
+}
+
+/// 选择性备份恢复提交时原子合并结果（B09 / D02）。
+enum SelectiveBackupProgressMergeOutcome: Equatable, Sendable {
+    case applied(ReadingProgressEntry)
+    case skipped(current: ReadingProgressEntry)
+
+    var entry: ReadingProgressEntry {
+        switch self {
+        case .applied(let entry), .skipped(let entry):
+            return entry
+        }
+    }
+}
+
+extension ReadingProgressEntry {
+    /// 判断阅读进度条目是否包含真实章节、偏移或有效定位（排除 SQLite 为占位行补齐的全零 `ReaderLocator`）。
+    var hasMeaningfulReadingProgress: Bool {
+        if !chapterURL.isEmpty || !chapterTitle.isEmpty || offset > 0 {
+            return true
+        }
+        guard let locator else { return false }
+        return !locator.chapterURL.isEmpty
+            || !locator.chapterID.isEmpty
+            || !locator.chapterTitle.isEmpty
+            || locator.chapterIndex > 0
+            || locator.paragraphIndex > 0
+            || locator.textOffset > 0
+            || locator.scrollOffset > 0
+            || locator.pageIndex > 0
+            || locator.progressPercent > 0
+    }
+}
+
+/// 数据启动自愈迁移标记常量（Domain 共享，避免 Infrastructure 反向依赖 Application，B16 / D04）。
+enum ReadingDataSanitizeMigrationIDs {
+    static let cacheSanitize = "019_chapter_cache_sanitize_v2"
+    static let progressSanitize = "020_reading_progress_sanitize_v1"
+}
+
+/// 进度启动修复轻量投影（B16 / D04）：仅提取判定身份与结构健康所需的 7 列，
+/// 无异常记录不构造完整 `ReadingProgressEntry` 与 `ReaderLocator`。
+struct ProgressRepairScanRow: Equatable, Sendable {
+    let rowID: String
+    let bookID: String
+    let chapterURL: String
+    let chapterTitle: String
+    let sourceID: String
+    let chapterID: String
+    let hasLocator: Bool
+    let hasMismatchedLocatorFields: Bool
+
+    init(
+        rowID: String,
+        bookID: String,
+        chapterURL: String,
+        chapterTitle: String,
+        sourceID: String,
+        chapterID: String,
+        hasLocator: Bool,
+        hasMismatchedLocatorFields: Bool = false
+    ) {
+        self.rowID = rowID
+        self.bookID = bookID
+        self.chapterURL = chapterURL
+        self.chapterTitle = chapterTitle
+        self.sourceID = sourceID
+        self.chapterID = chapterID
+        self.hasLocator = hasLocator
+        self.hasMismatchedLocatorFields = hasMismatchedLocatorFields
+    }
+}
+
+/// 章节缓存稳定键分批维护页（B16 / D04）：按主键 `id ASC` 推进游标，
+/// 边删边扫绝不因 OFFSET 跳行，同时在损坏行被解码过滤时仍以原始最后一行主键推进游标。
+struct ChapterCacheMaintenanceBatch: Sendable {
+    let entries: [ChapterCacheEntry]
+    let lastScannedRowID: String?
+    let reachedEnd: Bool
+}
+
+/// 书架稳定键游标（B16 / D03）：按 `(updated_at DESC, id ASC)` 双字段续页，避免同时间戳记录跳行或重复。
+struct BookshelfPageCursor: Equatable, Hashable, Sendable {
+    let updatedAt: Date
+    let bookID: String
+}
+
+/// 书架分段读取结果（B16 / D03）。
+struct BookshelfProgressPage: Sendable {
+    let snapshots: [BookshelfProgressSnapshot]
+    let nextCursor: BookshelfPageCursor?
+
+    var hasMore: Bool {
+        nextCursor != nil
+    }
+}
+
 protocol ProgressRepositoryProtocol: Sendable {
     func fetch(bookID: String) async throws -> ReadingProgressEntry?
     func fetchAll(limit: Int) async throws -> [ReadingProgressEntry]
+    /// 无上限读取全部进度记录（单次查询，消除先 count 再 fetchAll(limit:) 之间新增记录挤掉旧记录的窗口，B09 / D02）。
+    func fetchAllUnbounded() async throws -> [ReadingProgressEntry]
+    /// 轻量投影扫描全部进度行的修复判定列（B16 / D04）。
+    func fetchProgressRepairScanRows() async throws -> [ProgressRepairScanRow]
     func fetchBookshelf(limit: Int) async throws -> [ReadingProgressEntry]
+    /// 无上限读取完整在架书籍（按 `updated_at DESC, id ASC` 确定次序，B16 / D03）。
+    func fetchAllBookshelf() async throws -> [ReadingProgressEntry]
+    /// 按选中书籍 ID 集合分批读取仍在架的书籍（按 `updated_at DESC, id ASC` 排序，B16 / D03）。
+    func fetchBookshelf(bookIDs: [String]) async throws -> [ReadingProgressEntry]
     func fetchBookshelfProgress(limit: Int) async throws -> [BookshelfProgressSnapshot]
+    /// 无上限读取完整在架书籍四表快照（按 `updated_at DESC, id ASC` 确定次序，B16 / D03）。
+    func fetchAllBookshelfProgress() async throws -> [BookshelfProgressSnapshot]
+    /// 按 `(updated_at DESC, id ASC)` 稳定双字段游标分段读取在架书籍四表快照（B16 / D03）。
+    func fetchBookshelfProgressPage(after cursor: BookshelfPageCursor?, limit: Int) async throws -> BookshelfProgressPage
     /// 读取单本在架书籍的完整快照（供单书增量刷新使用）。
     func fetchBookshelfProgress(bookID: String) async throws -> BookshelfProgressSnapshot?
     /// 读取全部在架书籍的轻量身份投影（供搜索页「已在书架」标记使用）。
@@ -286,7 +472,21 @@ protocol ProgressRepositoryProtocol: Sendable {
     /// 轻量聚合最近 `limit` 条阅读记录中的来源使用频次、在架本数与最近阅读时间（D06/B28）。
     func fetchRecentSourceUsage(limit: Int) async throws -> [String: RecentSourceUsage]
     func save(_ entry: ReadingProgressEntry) async throws
+    func saveReturningOutcome(_ entry: ReadingProgressEntry, activeGroupIDOnFirstAdd: String?) async throws -> ProgressWriteOutcome
     func saveToBookshelf(_ entry: ReadingProgressEntry, groupID: String?) async throws
+    func promoteToBookshelf(_ seed: BookshelfPromotionSeed, groupIntent: BookshelfGroupIntent, ensureBookExtra: Bool) async throws -> BookshelfPromotionResult
+    func syncFromReadAloud(_ listening: ReadAloudProgressEntry) async throws -> ReadAloudProgressSyncOutcome
+    /// 单事务提交阅读进度修复或旧 ID 归一化迁移（B09 / D02）。
+    func applyProgressRepair(
+        originalBookID: String,
+        expectedOriginalUpdatedAt: Date,
+        repaired: ReadingProgressEntry
+    ) async throws -> ProgressRepairOutcome
+    /// 选择性备份恢复在提交事务内重读实时记录并按模式原子合并（B09 / D02）。
+    func mergeFromSelectiveBackup(
+        _ input: SelectiveBackupProgressMergeInput,
+        mode: SelectiveBackupProgressMergeMode
+    ) async throws -> SelectiveBackupProgressMergeOutcome
     /// 覆盖写：即使本地记录更新也换成 `entry`（恢复备份时用户选择以备份为准）。
     func saveReplacingNewer(_ entry: ReadingProgressEntry) async throws
     func remove(bookID: String) async throws
@@ -297,9 +497,31 @@ protocol ProgressRepositoryProtocol: Sendable {
 }
 
 extension ProgressRepositoryProtocol {
-    func fetchAllBookIDs() async throws -> Set<String> {
+    func fetchAllUnbounded() async throws -> [ReadingProgressEntry] {
         let limit = max(50_000, try await count())
-        return Set(try await fetchAll(limit: limit).map(\.bookID))
+        return try await fetchAll(limit: limit)
+    }
+
+    func fetchProgressRepairScanRows() async throws -> [ProgressRepairScanRow] {
+        try await fetchAllUnbounded().map { entry in
+            let mismatched = entry.locator.map { locator in
+                locator.bookID != entry.bookID || locator.chapterURL != entry.chapterURL
+            } ?? false
+            return ProgressRepairScanRow(
+                rowID: entry.bookID,
+                bookID: entry.bookID,
+                chapterURL: entry.chapterURL,
+                chapterTitle: entry.chapterTitle,
+                sourceID: entry.locator?.sourceID ?? "",
+                chapterID: entry.locator?.chapterID ?? "",
+                hasLocator: entry.locator != nil,
+                hasMismatchedLocatorFields: mismatched
+            )
+        }
+    }
+
+    func fetchAllBookIDs() async throws -> Set<String> {
+        Set(try await fetchAllUnbounded().map(\.bookID))
     }
 
     func fetchRecentSourceUsage(limit: Int = 2_000) async throws -> [String: RecentSourceUsage] {
@@ -332,12 +554,348 @@ extension ProgressRepositoryProtocol {
 
 protocol ReadingHistoryRepositoryProtocol: ProgressRepositoryProtocol {
     func fetchAllProgress(limit: Int) async throws -> [BookshelfProgressSnapshot]
+    /// 按书籍 ID 集合批量读取三表进度快照（含未入架试读足迹，不联查目录摘要，B17 / D05）。
+    func fetchProgress(bookIDs: [String]) async throws -> [BookshelfProgressSnapshot]
     func removeTrialFootprints(bookIDs: [String]) async throws -> Int
 }
 
+extension ReadingHistoryRepositoryProtocol {
+    func fetchProgress(bookIDs: [String]) async throws -> [BookshelfProgressSnapshot] {
+        var results: [BookshelfProgressSnapshot] = []
+        for bookID in Set(bookIDs) where !bookID.isEmpty {
+            if let entry = try await fetch(bookID: bookID) {
+                results.append(BookshelfProgressSnapshot(entry: entry, comic: nil))
+            }
+        }
+        return results
+    }
+}
+
 extension ProgressRepositoryProtocol {
-    func saveToBookshelf(_ entry: ReadingProgressEntry, groupID: String?) async throws {
+    func saveReturningOutcome(
+        _ entry: ReadingProgressEntry,
+        activeGroupIDOnFirstAdd: String? = nil
+    ) async throws -> ProgressWriteOutcome {
+        if let existing = try await fetch(bookID: entry.bookID),
+           existing.updatedAt > entry.updatedAt {
+            return .skippedStale(current: existing)
+        }
         try await save(entry)
+        return .saved(entry)
+    }
+
+    func saveToBookshelf(_ entry: ReadingProgressEntry, groupID: String?) async throws {
+        let seed = BookshelfPromotionSeed(
+            bookID: entry.bookID,
+            bookTitle: entry.bookTitle,
+            author: entry.author,
+            coverURL: entry.coverURL,
+            coverLocalPath: entry.coverLocalPath,
+            initialChapterURL: entry.chapterURL,
+            initialChapterTitle: entry.chapterTitle,
+            initialOffset: entry.offset,
+            initialLocator: entry.locator,
+            requestedAt: entry.updatedAt
+        )
+        let intent: BookshelfGroupIntent = {
+            if let trimmed = groupID?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty {
+                return .custom(trimmed)
+            }
+            return .primary
+        }()
+        _ = try await promoteToBookshelf(seed, groupIntent: intent, ensureBookExtra: false)
+    }
+
+    func promoteToBookshelf(
+        _ seed: BookshelfPromotionSeed,
+        groupIntent: BookshelfGroupIntent = .inheritActiveOnFirstAdd(nil),
+        ensureBookExtra: Bool = false
+    ) async throws -> BookshelfPromotionResult {
+        if let existing = try await fetch(bookID: seed.bookID) {
+            if existing.isInBookshelf,
+               case .inheritActiveOnFirstAdd = groupIntent,
+               !ensureBookExtra {
+                return BookshelfPromotionResult(
+                    entry: existing,
+                    wasAlreadyInBookshelf: true,
+                    didPersist: false
+                )
+            }
+            let merged = Self.mergedPromotedEntry(existing: existing, seed: seed)
+            try await saveReplacingNewer(merged)
+            return BookshelfPromotionResult(
+                entry: merged,
+                wasAlreadyInBookshelf: existing.isInBookshelf,
+                didPersist: true
+            )
+        }
+        let fresh = Self.freshPromotedEntry(from: seed)
+        try await save(fresh)
+        return BookshelfPromotionResult(
+            entry: fresh,
+            wasAlreadyInBookshelf: false,
+            didPersist: true
+        )
+    }
+
+    func syncFromReadAloud(_ listening: ReadAloudProgressEntry) async throws -> ReadAloudProgressSyncOutcome {
+        guard !listening.chapterURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              let existing = try await fetch(bookID: listening.bookID),
+              let synced = Self.mergedReadAloudSyncEntry(existing: existing, listening: listening) else {
+            return .skipped
+        }
+        try await save(synced)
+        return .saved(synced)
+    }
+
+    func applyProgressRepair(
+        originalBookID: String,
+        expectedOriginalUpdatedAt: Date,
+        repaired: ReadingProgressEntry
+    ) async throws -> ProgressRepairOutcome {
+        guard let current = try await fetch(bookID: originalBookID),
+              abs(current.updatedAt.timeIntervalSince1970 - expectedOriginalUpdatedAt.timeIntervalSince1970) <= 1e-6 else {
+            return .skippedConcurrentUpdate
+        }
+        if repaired.bookID != originalBookID {
+            if try await fetch(bookID: repaired.bookID) != nil {
+                return .skippedTargetConflict(targetBookID: repaired.bookID)
+            }
+            try await saveReplacingNewer(repaired)
+            try await remove(bookID: originalBookID)
+            return .repaired(repaired)
+        }
+        try await saveReplacingNewer(repaired)
+        return .repaired(repaired)
+    }
+
+    func mergeFromSelectiveBackup(
+        _ input: SelectiveBackupProgressMergeInput,
+        mode: SelectiveBackupProgressMergeMode
+    ) async throws -> SelectiveBackupProgressMergeOutcome {
+        let existing = try await fetch(bookID: input.bookID)
+        guard let merged = Self.mergedSelectiveBackupEntry(existing: existing, input: input, mode: mode) else {
+            if let existing {
+                return .skipped(current: existing)
+            }
+            let fallback = ReadingProgressEntry(
+                bookID: input.bookID,
+                bookTitle: input.bookTitle,
+                author: input.author,
+                coverURL: input.coverURL,
+                coverLocalPath: "",
+                chapterURL: input.chapterURL,
+                chapterTitle: input.chapterTitle,
+                offset: input.offset,
+                createdAt: input.createdAt,
+                updatedAt: input.updatedAt,
+                locator: input.locator,
+                isInBookshelf: false
+            )
+            return .skipped(current: fallback)
+        }
+        try await saveReplacingNewer(merged)
+        return .applied(merged)
+    }
+
+    static func mergedSelectiveBackupEntry(
+        existing: ReadingProgressEntry?,
+        input: SelectiveBackupProgressMergeInput,
+        mode: SelectiveBackupProgressMergeMode
+    ) -> ReadingProgressEntry? {
+        func preserve(_ existingValue: String?, fallback: String) -> String {
+            guard let existingValue, !existingValue.isEmpty else { return fallback }
+            return existingValue
+        }
+
+        switch mode {
+        case .shelfBook(let addToShelf):
+            guard let existing else {
+                return ReadingProgressEntry(
+                    bookID: input.bookID,
+                    bookTitle: input.bookTitle,
+                    author: input.author,
+                    coverURL: input.coverURL,
+                    coverLocalPath: "",
+                    chapterURL: "",
+                    chapterTitle: "",
+                    offset: 0,
+                    createdAt: input.createdAt,
+                    updatedAt: addToShelf ? Date(timeIntervalSince1970: 0) : input.updatedAt,
+                    locator: nil,
+                    isInBookshelf: addToShelf
+                )
+            }
+            let mergedTitle = preserve(existing.bookTitle, fallback: input.bookTitle)
+            let mergedAuthor = preserve(existing.author, fallback: input.author)
+            let mergedCover = preserve(existing.coverURL, fallback: input.coverURL)
+            let needsDisplayFill = (mergedTitle != existing.bookTitle)
+                || (mergedAuthor != existing.author)
+                || (mergedCover != existing.coverURL)
+            if addToShelf {
+                guard !existing.isInBookshelf || needsDisplayFill else { return nil }
+                return ReadingProgressEntry(
+                    bookID: existing.bookID,
+                    bookTitle: mergedTitle,
+                    author: mergedAuthor,
+                    coverURL: mergedCover,
+                    coverLocalPath: existing.coverLocalPath,
+                    chapterURL: existing.chapterURL,
+                    chapterTitle: existing.chapterTitle,
+                    offset: existing.offset,
+                    createdAt: existing.createdAt,
+                    updatedAt: existing.updatedAt,
+                    locator: existing.locator,
+                    isInBookshelf: true
+                )
+            }
+            let canAdvanceTime = !existing.isInBookshelf
+                && input.updatedAt > existing.updatedAt
+                && !existing.hasMeaningfulReadingProgress
+            guard needsDisplayFill || canAdvanceTime else { return nil }
+            return ReadingProgressEntry(
+                bookID: existing.bookID,
+                bookTitle: mergedTitle,
+                author: mergedAuthor,
+                coverURL: mergedCover,
+                coverLocalPath: existing.coverLocalPath,
+                chapterURL: existing.chapterURL,
+                chapterTitle: existing.chapterTitle,
+                offset: existing.offset,
+                createdAt: min(existing.createdAt, input.createdAt),
+                updatedAt: canAdvanceTime ? input.updatedAt : existing.updatedAt,
+                locator: existing.locator,
+                isInBookshelf: existing.isInBookshelf
+            )
+
+        case .readingProgress:
+            if let existing,
+               existing.hasMeaningfulReadingProgress,
+               existing.updatedAt >= input.updatedAt {
+                return nil
+            }
+            return ReadingProgressEntry(
+                bookID: input.bookID,
+                bookTitle: preserve(existing?.bookTitle, fallback: input.bookTitle),
+                author: preserve(existing?.author, fallback: input.author),
+                coverURL: preserve(existing?.coverURL, fallback: input.coverURL),
+                coverLocalPath: existing?.coverLocalPath ?? "",
+                chapterURL: input.chapterURL,
+                chapterTitle: input.chapterTitle,
+                offset: input.offset,
+                createdAt: existing?.createdAt ?? input.createdAt,
+                updatedAt: input.updatedAt,
+                locator: input.locator,
+                isInBookshelf: existing?.isInBookshelf ?? false
+            )
+        }
+    }
+
+    static func mergedPromotedEntry(
+        existing: ReadingProgressEntry,
+        seed: BookshelfPromotionSeed
+    ) -> ReadingProgressEntry {
+        let resolvedTitle = existing.bookTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? seed.bookTitle
+            : existing.bookTitle
+        let resolvedAuthor = existing.author.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? seed.author
+            : existing.author
+        let resolvedCoverURL = existing.coverURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? seed.coverURL
+            : existing.coverURL
+        let resolvedCoverLocal = existing.coverLocalPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? seed.coverLocalPath
+            : existing.coverLocalPath
+        let hasExistingChapter = !existing.chapterURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || existing.locator != nil
+        return ReadingProgressEntry(
+            bookID: existing.bookID,
+            bookTitle: resolvedTitle,
+            author: resolvedAuthor,
+            coverURL: resolvedCoverURL,
+            coverLocalPath: resolvedCoverLocal,
+            chapterURL: hasExistingChapter ? existing.chapterURL : seed.initialChapterURL,
+            chapterTitle: hasExistingChapter ? existing.chapterTitle : seed.initialChapterTitle,
+            offset: hasExistingChapter ? existing.offset : seed.initialOffset,
+            createdAt: existing.createdAt,
+            updatedAt: max(existing.updatedAt, seed.requestedAt),
+            locator: existing.locator ?? (hasExistingChapter ? nil : seed.initialLocator),
+            isInBookshelf: true
+        )
+    }
+
+    static func freshPromotedEntry(from seed: BookshelfPromotionSeed) -> ReadingProgressEntry {
+        ReadingProgressEntry(
+            bookID: seed.bookID,
+            bookTitle: seed.bookTitle,
+            author: seed.author,
+            coverURL: seed.coverURL,
+            coverLocalPath: seed.coverLocalPath,
+            chapterURL: seed.initialChapterURL,
+            chapterTitle: seed.initialChapterTitle,
+            offset: seed.initialOffset,
+            createdAt: seed.requestedAt,
+            updatedAt: seed.requestedAt,
+            locator: seed.initialLocator,
+            isInBookshelf: true
+        )
+    }
+
+    static func mergedReadAloudSyncEntry(
+        existing: ReadingProgressEntry,
+        listening: ReadAloudProgressEntry
+    ) -> ReadingProgressEntry? {
+        let existingSource = existing.locator?.sourceID ?? ""
+        if !listening.sourceID.isEmpty, !existingSource.isEmpty, existingSource != listening.sourceID {
+            return nil
+        }
+        guard listening.updatedAt > existing.updatedAt else { return nil }
+        if let locator = existing.locator,
+           locator.chapterURL == listening.chapterURL,
+           locator.textOffset == listening.textOffset {
+            return nil
+        }
+        let previous = existing.locator
+        let percent: Double
+        if let length = listening.chapterLength, length > 0 {
+            percent = min(max(Double(listening.textOffset) / Double(length), 0), 1)
+        } else {
+            percent = 0
+        }
+        let locator = ReaderLocator(
+            bookID: listening.bookID,
+            sourceID: listening.sourceID.isEmpty ? existingSource : listening.sourceID,
+            chapterID: listening.chapterID,
+            chapterURL: listening.chapterURL,
+            chapterTitle: listening.chapterTitle,
+            chapterIndex: listening.chapterIndex,
+            paragraphIndex: 0,
+            textOffset: listening.textOffset,
+            scrollOffset: 0,
+            pageIndex: 0,
+            totalPages: 1,
+            progressPercent: percent,
+            fontSize: previous?.fontSize ?? 0,
+            lineHeight: previous?.lineHeight ?? 0,
+            screenSize: previous?.screenSize ?? .zero,
+            readingMode: previous?.readingMode ?? .paged,
+            updatedAt: listening.updatedAt
+        )
+        return ReadingProgressEntry(
+            bookID: existing.bookID,
+            bookTitle: existing.bookTitle,
+            author: existing.author,
+            coverURL: existing.coverURL,
+            coverLocalPath: existing.coverLocalPath,
+            chapterURL: listening.chapterURL,
+            chapterTitle: listening.chapterTitle,
+            offset: 0,
+            createdAt: existing.createdAt,
+            updatedAt: listening.updatedAt,
+            locator: locator,
+            isInBookshelf: existing.isInBookshelf
+        )
     }
 
     func saveReplacingNewer(_ entry: ReadingProgressEntry) async throws {
@@ -345,11 +903,72 @@ extension ProgressRepositoryProtocol {
     }
 
     func fetchBookshelf(limit: Int) async throws -> [ReadingProgressEntry] {
-        try await fetchAll(limit: limit).filter(\.isInBookshelf)
+        let safeLimit = max(1, limit)
+        let sorted = try await fetchAllUnbounded()
+            .filter(\.isInBookshelf)
+            .sorted { lhs, rhs in
+                if lhs.updatedAt != rhs.updatedAt { return lhs.updatedAt > rhs.updatedAt }
+                return lhs.bookID < rhs.bookID
+            }
+        return sorted.count <= safeLimit ? sorted : Array(sorted.prefix(safeLimit))
+    }
+
+    func fetchAllBookshelf() async throws -> [ReadingProgressEntry] {
+        let limit = max(try await count(), 1)
+        return try await fetchBookshelf(limit: limit)
+    }
+
+    func fetchBookshelf(bookIDs: [String]) async throws -> [ReadingProgressEntry] {
+        let uniqueIDs = Set(bookIDs.filter { !$0.isEmpty })
+        guard !uniqueIDs.isEmpty else { return [] }
+        var matched: [ReadingProgressEntry] = []
+        matched.reserveCapacity(uniqueIDs.count)
+        for bookID in uniqueIDs {
+            if let entry = try await fetch(bookID: bookID), entry.isInBookshelf {
+                matched.append(entry)
+            }
+        }
+        matched.sort { lhs, rhs in
+            if lhs.updatedAt != rhs.updatedAt { return lhs.updatedAt > rhs.updatedAt }
+            return lhs.bookID < rhs.bookID
+        }
+        return matched
     }
 
     func fetchBookshelfProgress(limit: Int) async throws -> [BookshelfProgressSnapshot] {
         try await fetchBookshelf(limit: limit).map { BookshelfProgressSnapshot(entry: $0, comic: nil) }
+    }
+
+    func fetchAllBookshelfProgress() async throws -> [BookshelfProgressSnapshot] {
+        let limit = max(try await count(), 1)
+        return try await fetchBookshelfProgress(limit: limit)
+    }
+
+    func fetchBookshelfProgressPage(
+        after cursor: BookshelfPageCursor?,
+        limit: Int
+    ) async throws -> BookshelfProgressPage {
+        let safeLimit = max(1, limit)
+        let all = try await fetchAllBookshelfProgress().sorted { lhs, rhs in
+            if lhs.entry.updatedAt != rhs.entry.updatedAt { return lhs.entry.updatedAt > rhs.entry.updatedAt }
+            return lhs.entry.bookID < rhs.entry.bookID
+        }
+        let filtered: [BookshelfProgressSnapshot]
+        if let cursor {
+            filtered = all.filter { snapshot in
+                let date = snapshot.entry.updatedAt
+                if date != cursor.updatedAt { return date < cursor.updatedAt }
+                return snapshot.entry.bookID > cursor.bookID
+            }
+        } else {
+            filtered = all
+        }
+        let page = Array(filtered.prefix(safeLimit))
+        let hasMore = filtered.count > safeLimit
+        let nextCursor = hasMore ? page.last.map {
+            BookshelfPageCursor(updatedAt: $0.entry.updatedAt, bookID: $0.entry.bookID)
+        } : nil
+        return BookshelfProgressPage(snapshots: page, nextCursor: nextCursor)
     }
 
     func fetchBookshelfProgress(bookID: String) async throws -> BookshelfProgressSnapshot? {
@@ -358,7 +977,7 @@ extension ProgressRepositoryProtocol {
     }
 
     func fetchBookshelfIdentityRecords() async throws -> [BookshelfIdentityRecord] {
-        try await fetchBookshelfProgress(limit: 10_000).map { snapshot in
+        try await fetchAllBookshelfProgress().map { snapshot in
             let fallbackTitle = snapshot.entry.bookTitle.isEmpty ? "未命名书籍" : snapshot.entry.bookTitle
             return BookshelfIdentityRecord(
                 bookID: snapshot.entry.bookID,
@@ -370,7 +989,7 @@ extension ProgressRepositoryProtocol {
     }
 
     func countBookshelf() async throws -> Int {
-        try await fetchBookshelf(limit: 10_000).count
+        try await fetchAllBookshelf().count
     }
 }
 
@@ -512,8 +1131,30 @@ extension CacheRepositoryProtocol {
 
 protocol CacheMaintenanceRepositoryProtocol: CacheRepositoryProtocol, Sendable {
     func fetchAll(limit: Int) async throws -> [ChapterCacheEntry]
+    /// 按主键 `id ASC` 游标稳定分批读取章节缓存（B16 / D04）。
+    func fetchBatchAfter(id cursorID: String?, limit: Int) async throws -> ChapterCacheMaintenanceBatch
     func remove(ids: [String]) async throws
     func count() async throws -> Int
+}
+
+extension CacheMaintenanceRepositoryProtocol {
+    func fetchBatchAfter(id cursorID: String?, limit: Int) async throws -> ChapterCacheMaintenanceBatch {
+        let safeLimit = max(1, limit)
+        let total = max(try await count(), safeLimit)
+        let sorted = try await fetchAll(limit: total).sorted { $0.id < $1.id }
+        let filtered: [ChapterCacheEntry]
+        if let cursorID {
+            filtered = sorted.filter { $0.id > cursorID }
+        } else {
+            filtered = sorted
+        }
+        let page = Array(filtered.prefix(safeLimit))
+        return ChapterCacheMaintenanceBatch(
+            entries: page,
+            lastScannedRowID: page.last?.id,
+            reachedEnd: filtered.count <= safeLimit
+        )
+    }
 }
 
 protocol SourceActionRunning {

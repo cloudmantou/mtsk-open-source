@@ -182,11 +182,12 @@ actor LocalBookLibraryWorker {
         return merged
     }
 
-    /// 只在进度比 library.json 里记的更新时才覆盖（两次写入之间被杀时以较新的为准）。
+    /// 只在进度不早于 library.json 里记的时间时才覆盖（`updateProgress` 允许等时间戳更新，
+    /// 用 `>=` 保证同秒新位置合入内存缓存并在重启后保留，两次写入之间被杀时以较新者为准）。
     static func applying(_ progress: [String: StoredProgress], to books: [LocalBook]) -> [LocalBook] {
         guard !progress.isEmpty else { return books }
         return books.map { book in
-            guard let stored = progress[book.id], stored.lastReadAt > (book.lastReadAt ?? .distantPast) else { return book }
+            guard let stored = progress[book.id], stored.lastReadAt >= (book.lastReadAt ?? .distantPast) else { return book }
             var book = book
             book.chapterIndex = stored.chapterIndex
             book.progression = stored.progression
@@ -612,6 +613,13 @@ actor LocalBookLibraryWorker {
     struct ProgressUpdateResult: Sendable {
         let books: [LocalBook]
         let didPersist: Bool
+        let skippedUnchanged: Bool
+
+        init(books: [LocalBook], didPersist: Bool, skippedUnchanged: Bool = false) {
+            self.books = books
+            self.didPersist = didPersist
+            self.skippedUnchanged = skippedUnchanged
+        }
     }
 
     /// Check the exact snapshot and commit on this actor without an intervening suspension.
@@ -638,7 +646,8 @@ actor LocalBookLibraryWorker {
         textOffset: Int?,
         comicPageOffset: Double? = nil,
         eventTime: Date = Date(),
-        readingUpdateSource: LastActualReadingUpdateSource = .actualReading
+        readingUpdateSource: LastActualReadingUpdateSource = .actualReading,
+        skipRedundantDiskWriteIfUnchanged: Bool = false
     ) throws -> ProgressUpdateResult {
         var books = try load()
         guard readingUpdateSource == .actualReading,
@@ -656,6 +665,25 @@ actor LocalBookLibraryWorker {
             textOffset: textOffset.map { max(0, $0) },
             comicPageOffset: comicPageOffset.flatMap { $0.isFinite ? min(max($0, 0), 1) : nil }
         )
+        let current = books[i]
+        let samePosition = current.chapterIndex == stored.chapterIndex
+            && current.progression == stored.progression
+            && current.lastResourcePath == stored.lastResourcePath
+            && current.textOffset == stored.textOffset
+            && current.comicPageOffset == stored.comicPageOffset
+        if samePosition, let existingLastReadAt = current.lastReadAt {
+            if existingLastReadAt == eventTime {
+                return ProgressUpdateResult(books: books, didPersist: false, skippedUnchanged: true)
+            }
+            if skipRedundantDiskWriteIfUnchanged {
+                let isAlreadyLatest = !books.contains { other in
+                    other.id != id && (other.lastReadAt ?? .distantPast) >= existingLastReadAt
+                }
+                if isAlreadyLatest {
+                    return ProgressUpdateResult(books: books, didPersist: false, skippedUnchanged: true)
+                }
+            }
+        }
         var pending = pendingProgress
         pending[id] = stored
         // 漫画进度写进单独那份：旧版本只读也只删 progress.json，碰不到它。
@@ -1121,7 +1149,8 @@ final class LocalBookLibrary: ObservableObject {
     func saveSharedProgress(expected: LocalBook, chapter: Int, progression: Double, resourcePath: String?,
                             textOffset: Int?, comicPageOffset: Double? = nil, permit: LANReadPermit,
                             eventTime: Date = Date(),
-                            readingUpdateSource: LastActualReadingUpdateSource = .actualReading) async throws -> LocalBook {
+                            readingUpdateSource: LastActualReadingUpdateSource = .actualReading,
+                            mediaKind: String? = nil) async throws -> LocalBook {
         let result = try await worker.saveSharedProgress(
             expected: expected,
             chapter: chapter,
@@ -1135,10 +1164,11 @@ final class LocalBookLibrary: ObservableObject {
         )
         guard let saved = result.books.first(where: { $0.id == expected.id }) else { throw LANReadingError.conflict }
         if result.didPersist {
+            let resolvedMediaKind = mediaKind ?? ((saved.format.isMOBIComic || comicPageOffset != nil) ? "comic" : "text")
             LastActualReadingStore.shared.record(
                 bookID: saved.id,
                 sourceID: "",
-                mediaKind: comicPageOffset != nil ? "comic" : "text",
+                mediaKind: resolvedMediaKind,
                 isLocal: true,
                 lastReadAt: eventTime,
                 source: readingUpdateSource
@@ -1282,7 +1312,19 @@ final class LocalBookLibrary: ObservableObject {
     }
 
     @discardableResult
-    func saveProgress(id: String, chapter: Int, progression: Double, resourcePath: String? = nil, textOffset: Int? = nil, comicPageOffset: Double? = nil, refreshShelf: Bool = false, eventTime: Date = Date(), readingUpdateSource: LastActualReadingUpdateSource = .actualReading) async -> Bool {
+    func saveProgress(
+        id: String,
+        chapter: Int,
+        progression: Double,
+        resourcePath: String? = nil,
+        textOffset: Int? = nil,
+        comicPageOffset: Double? = nil,
+        refreshShelf: Bool = false,
+        eventTime: Date = Date(),
+        readingUpdateSource: LastActualReadingUpdateSource = .actualReading,
+        mediaKind: String? = nil,
+        skipRedundantDiskWriteIfUnchanged: Bool = false
+    ) async -> Bool {
         do {
             let result = try await worker.updateProgress(
                 id: id,
@@ -1292,13 +1334,20 @@ final class LocalBookLibrary: ObservableObject {
                 textOffset: textOffset,
                 comicPageOffset: comicPageOffset,
                 eventTime: eventTime,
-                readingUpdateSource: readingUpdateSource
+                readingUpdateSource: readingUpdateSource,
+                skipRedundantDiskWriteIfUnchanged: skipRedundantDiskWriteIfUnchanged
             )
+            if result.skippedUnchanged {
+                if refreshShelf, books != result.books { books = result.books }
+                return true
+            }
             guard result.didPersist else { return false }
+            let savedFormat = result.books.first(where: { $0.id == id })?.format
+            let resolvedMediaKind = mediaKind ?? ((savedFormat?.isMOBIComic == true || comicPageOffset != nil) ? "comic" : "text")
             LastActualReadingStore.shared.record(
                 bookID: id,
                 sourceID: "",
-                mediaKind: comicPageOffset != nil ? "comic" : "text",
+                mediaKind: resolvedMediaKind,
                 isLocal: true,
                 lastReadAt: eventTime,
                 source: readingUpdateSource

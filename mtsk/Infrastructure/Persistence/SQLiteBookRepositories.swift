@@ -159,16 +159,19 @@ actor SQLiteBookExtraRepository: BookExtraRepositoryProtocol {
 
 actor SQLiteBookshelfRemovalRepository: BookshelfRemovalRepositoryProtocol {
     private let database: Database
+    private let didRemove: (@MainActor @Sendable () -> Void)?
 
-    init(database: Database) {
+    init(
+        database: Database,
+        didRemove: (@MainActor @Sendable () -> Void)? = nil
+    ) {
         self.database = database
+        self.didRemove = didRemove
     }
 
     func remove(bookID: String) async throws {
-        // speech-resume P1-3：删除书架记录前先隔离 Session 旧会话写入
-        // （取消 debounce、排空在途保存、同书停播），再在同一事务内删行 + 立墓碑。
-        // 调用方时序：abandon 返回后已无该书在途写入；事务提交后迟到保存被墓碑丢弃。
-        await ReadAloudSessionStore.shared.abandonResume(for: bookID)
+        // B08：听书会话隔离（停播与排空在途 debounce）由 Application 层用例在入事务前先行协调；
+        // Infrastructure 仓储仅负责纯数据层单事务多表删除 + 立墓碑，事务提交后迟到保存被墓碑丢弃。
         try await database.executeTransaction([
             SQLiteStatement(
                 "DELETE FROM bookmarks WHERE book_id = ?;",
@@ -212,6 +215,7 @@ actor SQLiteBookshelfRemovalRepository: BookshelfRemovalRepositoryProtocol {
                 bindings: [.text(bookID), .text(bookID)]
             )
         ])
+        await didRemove?()
     }
 }
 

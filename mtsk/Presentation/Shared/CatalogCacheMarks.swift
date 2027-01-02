@@ -44,14 +44,25 @@ final class ReaderCatalogCacheRefreshCoordinator {
     deinit { task?.cancel() }
 }
 
-private struct CatalogCacheRepositoryKey: EnvironmentKey {
-    static let defaultValue: SQLiteCacheRepository? = nil
+/// 目录缓存标记控件的窄环境依赖（B29 / D07b）：
+/// 具体 SQLite 仓储、通知对象身份校验与来源过滤收回环境装配层，叶子控件只消费查询动作与已过滤变化流。
+struct CatalogCacheMarksDependencies: Sendable {
+    let loadCachedChapterIDs: @Sendable (
+        _ sourceID: String,
+        _ chapters: [ChapterItem],
+        _ fallbackBookURL: String?
+    ) async -> Set<String>
+    let changesPublisher: @MainActor @Sendable (_ sourceID: String) -> AnyPublisher<Void, Never>
+}
+
+private struct CatalogCacheMarksDependenciesKey: EnvironmentKey {
+    static let defaultValue: CatalogCacheMarksDependencies? = nil
 }
 
 extension EnvironmentValues {
-    var catalogCacheRepository: SQLiteCacheRepository? {
-        get { self[CatalogCacheRepositoryKey.self] }
-        set { self[CatalogCacheRepositoryKey.self] = newValue }
+    var catalogCacheMarksDependencies: CatalogCacheMarksDependencies? {
+        get { self[CatalogCacheMarksDependenciesKey.self] }
+        set { self[CatalogCacheMarksDependenciesKey.self] = newValue }
     }
 }
 
@@ -63,7 +74,7 @@ struct CatalogCacheMarks: ViewModifier {
     let bookURL: String?
     var offsets: [Int]? = nil
     @Binding var cachedIDs: Set<String>
-    @Environment(\.catalogCacheRepository) private var cacheRepository
+    @Environment(\.catalogCacheMarksDependencies) private var dependencies
     @State private var coordinator = ReaderCatalogCacheRefreshCoordinator()
     @State private var isVisible = false
 
@@ -72,7 +83,12 @@ struct CatalogCacheMarks: ViewModifier {
     }
 
     func body(content: Content) -> some View {
-        let repository = cacheRepository
+        let changePublisher = (
+            dependencies?.changesPublisher(sourceID)
+            ?? Empty<Void, Never>(completeImmediately: false).eraseToAnyPublisher()
+        )
+        .debounce(for: .milliseconds(200), scheduler: RunLoop.main)
+
         return content
             .task(id: request) {
                 guard !Task.isCancelled else { return }
@@ -84,30 +100,24 @@ struct CatalogCacheMarks: ViewModifier {
                 isVisible = false
                 coordinator.cancel()
             }
-            .onReceive(NotificationCenter.default.publisher(for: SQLiteCacheRepository.chapterContentDidChange)
-                .filter { note in
-                    guard let repository, (note.object as? SQLiteCacheRepository) === repository else { return false }
-                    let changedSource = note.userInfo?["sourceID"] as? String
-                    return changedSource == nil || changedSource == sourceID
-                }
-                .debounce(for: .milliseconds(200), scheduler: RunLoop.main)) { _ in
-                    guard isVisible else { return }
-                    coordinator.cancel()
-                    refresh()
-                }
+            .onReceive(changePublisher) { _ in
+                guard isVisible else { return }
+                coordinator.cancel()
+                refresh()
+            }
     }
 
     private func refresh() {
-        guard let repository = cacheRepository, snapshot.chapterIDsBySource[sourceID] != nil else {
+        guard let dependencies, snapshot.chapterIDsBySource[sourceID] != nil else {
             coordinator.cancel()
             cachedIDs = []
             return
         }
         let chapters = offsets.map { $0.map { snapshot.chapters[$0] } } ?? snapshot.chapters
+        let targetSourceID = sourceID
+        let targetBookURL = bookURL
         coordinator.refresh(request, load: {
-            (try? await repository.cachedChapterIDs(
-                sourceID: sourceID, chapters: chapters, fallbackBookURL: bookURL
-            )) ?? []
+            await dependencies.loadCachedChapterIDs(targetSourceID, chapters, targetBookURL)
         }, receive: { marks in
             if cachedIDs != marks { cachedIDs = marks }
         })

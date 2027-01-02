@@ -84,16 +84,35 @@ final class LANComicReading {
         return LANReadingContent.digest(parts.joined(separator: "|"))
     }
 
-    /// 本地漫画章节的页表版本：章节文件被替换或重新导入后旧坐标失效。
+    /// 本地漫画章节的页表版本：使用相对内容根的规范路径、章节路径、目录版本与导入时间，
+    /// 确保重新导入、目录刷新或不同子目录同名图片替换均可使旧坐标失效。
     static func localPagesRevision(book: LocalBook, index: Int, pages: [LocalComicPages.Page]) -> String {
-        let names = pages.filter { $0.chapterIndex == index }.map { $0.url.lastPathComponent }
-        return LANReadingContent.digest("local-comic|\(book.id)|\(book.importedAt.timeIntervalSince1970)|\(index)|\(names.joined(separator: "\u{1F}"))")
+        let inChapter = pages.filter { $0.chapterIndex == index }
+        let pagePaths = inChapter.map { $0.relativePath ?? $0.url.standardizedFileURL.path }
+        let chapterPath = book.chapters.indices.contains(index) ? book.chapters[index].path : nil
+        return LANReadingContent.digest(
+            LocalComicPosition.chapterPagesRevisionPayload(
+                bookID: book.id,
+                importedAt: book.importedAt,
+                epubCatalogVersion: book.epubCatalogVersion,
+                chapterIndex: index,
+                chapterPath: chapterPath,
+                pagePaths: pagePaths
+            )
+        )
     }
 
     // MARK: - 本地漫画 EPUB
 
     func openLocal(publicID: String, book: LocalBook, root: URL) async throws -> LocalOpened {
-        if let opened = localOpened[publicID], opened.book.id == book.id, !opened.pages.isEmpty { return opened }
+        if let opened = localOpened[publicID],
+           opened.book.id == book.id,
+           opened.book.importedAt == book.importedAt,
+           opened.book.epubCatalogVersion == book.epubCatalogVersion,
+           opened.book.chapters == book.chapters,
+           !opened.pages.isEmpty {
+            return opened
+        }
         let contents = root.appendingPathComponent(book.id, isDirectory: true).appendingPathComponent("contents", isDirectory: true)
         // 页表扫描涉及逐章文件读取与宽高解析，放后台执行，避免阻塞主线程转场。
         let pages = await Task.detached(priority: .userInitiated) {
@@ -107,13 +126,24 @@ final class LANComicReading {
 
     func localCatalogPayload(publicID: String, book: LocalBook, pages: [LocalComicPages.Page], baseRevision: String) -> [String: Any] {
         let count = book.chapters.count
-        let index = min(max(book.chapterIndex, 0), max(count - 1, 0))
+        let clampedChapter = min(max(book.chapterIndex, 0), max(count - 1, 0))
+        let ranges = Self.chapterPageRanges(from: pages)
+        let resolved = LocalComicPosition.resolveChapterResume(
+            chapters: ranges,
+            requestedChapter: clampedChapter,
+            progression: book.progression
+        )
+        let resumeChapter = resolved?.chapterIndex ?? clampedChapter
+        let resumePage = resolved?.pageInChapter ?? 0
+        let resumeFraction = (resolved?.usedFallbackChapter == true)
+            ? 0
+            : LocalComicPosition.clampPageOffset(book.comicPageOffset)
         return ["id": publicID, "kind": "comic", "origin": "local", "format": "epub",
                 "title": book.title, "author": book.author,
                 "chapters": book.chapters.map(\.title),
-                "resume": ["index": index,
-                           "page": Self.localResumePage(pages: pages, chapter: index, progression: book.progression),
-                           "fraction": min(max(book.comicPageOffset ?? 0, 0), 1)],
+                "resume": ["index": resumeChapter,
+                           "page": resumePage,
+                           "fraction": resumeFraction],
                 "progressRevision": baseRevision, "writable": true, "network": false]
     }
 
@@ -160,19 +190,32 @@ final class LANComicReading {
         return (data, mime)
     }
 
-    /// 章内页序号 → 章内进度，与原生保存路径（savedPosition）同一换算。
+    /// 章内页序号 → 章内进度，与原生保存路径共用 `LocalComicPosition` 单一换算公式。
     static func localProgression(pages: [LocalComicPages.Page], index: Int, page: Int) throws -> Double {
-        let inChapter = pages.filter { $0.chapterIndex == index }
-        guard inChapter.indices.contains(page) else { throw LANReadingError.invalid }
-        return inChapter.count > 1 ? Double(page) / Double(inChapter.count - 1) : 0
+        let inChapterCount = pages.reduce(into: 0) { count, item in
+            if item.chapterIndex == index { count += 1 }
+        }
+        guard let value = LocalComicPosition.progression(forPageIndex: page, pageCount: inChapterCount) else {
+            throw LANReadingError.invalid
+        }
+        return value
     }
 
-    /// 已存进度 → 章内页序号（恢复用，与 restoredPage 同一语义）。
+    /// 已存进度 → 章内页序号（不依赖全书数组全局下标，前插章节零漂移）。
     static func localResumePage(pages: [LocalComicPages.Page], chapter: Int, progression: Double) -> Int {
-        let global = LocalComicPages.restoredPage(in: pages, chapter: chapter, progression: progression)
-        let inChapter = pages.filter { $0.chapterIndex == chapter }
-        guard let first = inChapter.first else { return 0 }
-        return min(max(global - first.id, 0), max(inChapter.count - 1, 0))
+        let inChapterCount = pages.reduce(into: 0) { count, item in
+            if item.chapterIndex == chapter { count += 1 }
+        }
+        guard inChapterCount > 0 else { return 0 }
+        return LocalComicPosition.pageIndex(forProgression: progression, pageCount: inChapterCount)
+    }
+
+    private static func chapterPageRanges(from pages: [LocalComicPages.Page]) -> [LocalComicPosition.ChapterPageRange] {
+        var countsByChapter: [Int: Int] = [:]
+        for page in pages {
+            countsByChapter[page.chapterIndex, default: 0] += 1
+        }
+        return countsByChapter.map { LocalComicPosition.ChapterPageRange(chapterIndex: $0.key, pageCount: $0.value) }
     }
 
     // MARK: - 在线漫画

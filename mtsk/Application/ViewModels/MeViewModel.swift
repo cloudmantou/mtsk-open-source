@@ -1350,9 +1350,9 @@ final class MeViewModel: ObservableObject {
 
     func exportBookshelfIndexData() async throws -> BackupExportArtifact {
         try await PremiumBackupAccess.requireExport(using: premiumGate)
-        let entries = try await progressRepository.fetchBookshelf(limit: 10_000)
-            .sorted { $0.updatedAt > $1.updatedAt }
+        let entries = try await progressRepository.fetchAllBookshelf()
         var lines = [String(localized: "书架导出"), String(localized: "生成时间：\(Date().formatted(date: .abbreviated, time: .shortened))"), ""]
+        lines.reserveCapacity(entries.count * 7 + 3)
         for (index, entry) in entries.enumerated() {
             lines.append("\(index + 1). \(entry.bookTitle)")
             let author = entry.author.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1365,20 +1365,24 @@ final class MeViewModel: ObservableObject {
             lines.append(String(localized: "更新时间：\(entry.updatedAt.formatted(date: .abbreviated, time: .shortened))"))
             lines.append("")
         }
+        let encoded = Data(lines.joined(separator: "\n").utf8)
+        guard encoded.count <= BackupConstants.maxDataBytes else {
+            let limitMB = BackupConstants.maxDataBytes / (1_024 * 1_024)
+            throw ReaderError.storageFailure(String(localized: "书架清单共 \(entries.count) 本，超过单文件 \(limitMB) MB 导出上限，未交付残缺文件。"))
+        }
         let formatter = DateFormatter()
         formatter.dateFormat = BackupConstants.dateFormat
         formatter.locale = Locale(identifier: "en_US_POSIX")
         try await PremiumBackupAccess.requireExport(using: premiumGate)
         return BackupExportArtifact(
-            data: Data(lines.joined(separator: "\n").utf8),
+            data: encoded,
             suggestedFilename: "mtsk-bookshelf-\(formatter.string(from: Date())).txt"
         )
     }
 
     func loadBookshelfExportItems() async {
         do {
-            let entries = try await progressRepository.fetchBookshelf(limit: 10_000)
-                .sorted { $0.updatedAt > $1.updatedAt }
+            let entries = try await progressRepository.fetchAllBookshelf()
             bookshelfExportItems = entries.map {
                 BookshelfBatchExportItem(
                     id: $0.bookID,
@@ -1444,12 +1448,30 @@ final class MeViewModel: ObservableObject {
             bookshelfBatchExportProgress = .idle
         }
 
-        let allEntries = try await progressRepository.fetchBookshelf(limit: 10_000)
-            .sorted { $0.updatedAt > $1.updatedAt }
         let selectedIDs = selectedBookshelfExportIDs
-        let entries = selectedIDs.isEmpty ? allEntries : allEntries.filter { selectedIDs.contains($0.bookID) }
+        let entries: [ReadingProgressEntry]
+        let missingSelectedCount: Int
+        if selectedIDs.isEmpty {
+            entries = try await progressRepository.fetchAllBookshelf()
+            missingSelectedCount = 0
+        } else {
+            entries = try await progressRepository.fetchBookshelf(bookIDs: Array(selectedIDs))
+            let foundIDs = Set(entries.map(\.bookID))
+            missingSelectedCount = selectedIDs.subtracting(foundIDs).count
+        }
         guard !entries.isEmpty else {
+            if missingSelectedCount > 0 {
+                throw ReaderError.storageFailure(
+                    String(localized: "所选的 \(missingSelectedCount) 本书籍已不在书架中，请刷新列表后重试。")
+                )
+            }
             throw ReaderError.storageFailure(String(localized: "请至少选择一本书。"))
+        }
+        let maxArchiveEntries = Int(UInt16.max)
+        guard entries.count <= maxArchiveEntries else {
+            throw ReaderError.storageFailure(
+                String(localized: "待导出书籍共 \(entries.count) 本，超过单份 ZIP 格式上限（\(maxArchiveEntries) 本），请分批勾选后导出。")
+            )
         }
         var exportedBooks: [BookExportArchiveEntry] = []
         var failures: [BookshelfBatchExportFailure] = []
@@ -1515,9 +1537,10 @@ final class MeViewModel: ObservableObject {
             suggestedFilename: "mtsk-bookshelf-\(format.fileExtension)-\(formatter.string(from: Date())).zip"
         )
         let cancelSuffix = shouldCancelBookshelfBatchExport ? String(localized: "，已取消未完成的导出") : ""
+        let missingSuffix = missingSelectedCount > 0 ? String(localized: "，已移出书架跳过 \(missingSelectedCount) 本") : ""
         actionMessage = failures.isEmpty
-            ? String(localized: "批量导出完成：成功 \(exportedBooks.count) 本\(cancelSuffix)。")
-            : String(localized: "批量导出完成：成功 \(exportedBooks.count) 本，失败 \(failures.count) 本\(cancelSuffix)。")
+            ? String(localized: "批量导出完成：成功 \(exportedBooks.count) 本\(missingSuffix)\(cancelSuffix)。")
+            : String(localized: "批量导出完成：成功 \(exportedBooks.count) 本，失败 \(failures.count) 本\(missingSuffix)\(cancelSuffix)。")
         try await PremiumBackupAccess.requireExport(using: premiumGate)
         return BackupExportArtifact(data: artifact.data, suggestedFilename: artifact.suggestedFilename)
     }

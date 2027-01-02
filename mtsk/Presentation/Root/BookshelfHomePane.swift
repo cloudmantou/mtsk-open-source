@@ -724,17 +724,13 @@ struct BookshelfHomePane<Detail: View, Reader: View>: View {
 
     private func removeLocalBook(_ book: LocalBook) async -> Bool {
         let id = LocalBookReadAloudSource.bookID(for: book)
-        await ReadAloudSessionStore.shared.abandonResume(for: id)
-        guard await localLibrary.remove(book) else { return false }
-        do {
-            try await container.readAloudProgressRepository.retire(bookID: id)
-            try await container.readAloudProgressRepository.remove(bookID: id)
-            try await container.bookmarkRepository.removeBook(bookID: id)
-            try await container.bookAnnotationRepository.removeBook(bookID: id)
-        } catch {
-            localLibrary.errorMessage = "本地阅读数据清理失败：\(error.localizedDescription)"
+        let outcome = await container.removeLocalBookUseCase.execute(localReadAloudBookID: id) {
+            await localLibrary.remove(book)
         }
-        return true
+        if let error = outcome.auxiliaryCleanupError {
+            localLibrary.errorMessage = "本地阅读数据清理失败：\(error)"
+        }
+        return outcome.removedFromLibrary
     }
 
     /// 首次出现 1.2 秒后停用书架浮入，之后滚动进来的行直接显示。

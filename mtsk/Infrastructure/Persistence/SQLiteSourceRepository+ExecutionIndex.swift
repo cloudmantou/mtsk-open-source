@@ -80,6 +80,8 @@ struct SourceExecutionDiagnostics: Equatable, Sendable {
     var indexBuilds = 0
     /// Rows decoded into a full `StoredSource`, from any code path.
     var rowDecodes = 0
+    /// Times `fetchSearchCandidates()` queried SQLite and decoded search candidate metadata.
+    var searchCandidateBuilds = 0
 }
 
 struct ExecutionSourceLookup: Hashable {
@@ -107,6 +109,8 @@ extension SQLiteSourceRepository {
         rowIDByAlias.removeAll()
         rowIDByBookSourceURL.removeAll()
         cachedSummaries = nil
+        cachedSearchCandidates = nil
+        inFlightFetchSearchCandidates = nil
         cachedAll = nil
     }
 

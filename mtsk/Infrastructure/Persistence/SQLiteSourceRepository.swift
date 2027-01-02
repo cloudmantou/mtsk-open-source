@@ -29,6 +29,8 @@ actor SQLiteSourceRepository: SourceRepositoryProtocol {
     var rowIDByBookSourceURL = ExecutionBoundedCache<String, CachedRowIDLookup>(capacity: 128)
     var cachedSummaries: (generation: UInt64, summaries: [SourceSummary])?
     var inFlightFetchSummaries: (generation: UInt64, id: UUID, task: Task<[SourceSummary], Error>)?
+    var cachedSearchCandidates: (generation: UInt64, candidates: [SearchSourceCandidate])?
+    var inFlightFetchSearchCandidates: (generation: UInt64, id: UUID, task: Task<[SearchSourceCandidate], Error>)?
     var inFlightMetadataBackfill: Task<Void, Error>?
     var metadataBackfillHook: (@Sendable () async -> Void)?
     var inFlightFetchAll: (generation: UInt64, id: UUID, task: Task<[StoredSource], Error>)?
@@ -305,6 +307,7 @@ actor SQLiteSourceRepository: SourceRepositoryProtocol {
     func dropDecodedSourceList() {
         cachedAll = nil
         cachedSummaries = nil
+        cachedSearchCandidates = nil
         decodedByRowID.removeAll()
         rowIDByAlias.removeAll()
         rowIDByBookSourceURL.removeAll()

@@ -57,7 +57,7 @@ final class LANOnlineReading {
     }
 
     func summaries() async -> [Summary] {
-        guard let entries = try? await progress.fetchBookshelfProgress(limit: 10_000) else { return [] }
+        guard let entries = try? await progress.fetchAllBookshelfProgress() else { return [] }
         let sourceAliases = Set(entries
             .map { ReadingDataHealth.sourceID(from: $0.entry.bookID) }
             .filter { !$0.isEmpty })

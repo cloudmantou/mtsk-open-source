@@ -101,7 +101,7 @@
 ## 6. 遗留项与待决
 
 - 播放器仍有 `AudioPlaybackController.handleQueueItemPlaybackStalled` 内联 `playImmediately`（该路径原本不重设 `defaultRate`，PR-29 保守未改），如需统一可在确认行为后单独评估。
-- 跨模块数据一致性边界（归入数据底座后续批次）：`SyncReadingProgressFromReadAloudUseCase` 当前仍为先读后写而非同事务提交时校验；`SQLiteBookshelfRemovalRepository` 直接调用 `ReadAloudSessionStore.shared.abandonResume`，待随书架/进度事务批次统一上收至应用用例层。
+- 跨模块数据一致性边界（已收口）：`SyncReadingProgressFromReadAloudUseCase` 已改为通过 `ProgressRepositoryProtocol.syncFromReadAloud(_:)` 在同一 SQLite 事务内原子校验墓碑缺失、来源一致与严格较新时间戳（`listening.updatedAt > existing.updatedAt`）后再落库；`SQLiteBookshelfRemovalRepository` 已移除对 `ReadAloudSessionStore.shared.abandonResume` 的直接调用，会话停播与排空统一上收至应用层 `RemoveBookFromBookshelfUseCase` / `RemoveLocalBookUseCase`（见 [ReadingDataConsistencyBaselineTests.swift](../mtskTests/ReadingDataConsistencyBaselineTests.swift)）。
 - 实时活动组件已被 #249 删除；本文不登记相关组件，若产品恢复该功能需单独立项并重新验收实时活动场景。
 - M01/A01/S01/E02 中标注“本轮未重跑”的真机场景（音视频接管、冷启动恢复、备份恢复后重启、StoreKit 全流程、CarPlay，以及 `#275` 修复 `JSRuntime` 桥内存泄漏后的“大声朗读” `java.webSocket` 真机出声复核）应由后续真机回归批次补录证据。
 - `ListeningActivityController.swift` 等文档旧链接在本仓库已无对应文件，后续引用以源码实际路径为准。
