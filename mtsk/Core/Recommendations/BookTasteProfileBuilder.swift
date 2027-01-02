@@ -28,14 +28,6 @@ enum BookTasteProfileBuilder {
             await history.load(limit: 200)
         }
 
-        // 书名归一化：去掉书名号与空白，用于把统计记录与阅读历史对齐。
-        func normalizeTitle(_ raw: String) -> String {
-            raw.trimmingCharacters(in: .whitespacesAndNewlines)
-                .replacingOccurrences(of: "《", with: "")
-                .replacingOccurrences(of: "》", with: "")
-                .lowercased()
-        }
-
         struct Accumulated {
             var title: String
             var author: String = ""
@@ -47,7 +39,7 @@ enum BookTasteProfileBuilder {
 
         var books: [String: Accumulated] = [:]
         for total in totals {
-            let key = normalizeTitle(total.bookTitle)
+            let key = BookRankingEngine.normalized(total.bookTitle)
             guard !key.isEmpty else { continue }
             var entry = books[key] ?? Accumulated(title: total.bookTitle)
             entry.seconds += total.seconds
@@ -57,7 +49,7 @@ enum BookTasteProfileBuilder {
 
         // 历史记录提供作者与最近阅读时间；时间衰减按距今天数计算。
         for item in history.items {
-            let key = normalizeTitle(item.title)
+            let key = BookRankingEngine.normalized(item.title)
             guard !key.isEmpty else { continue }
             var entry = books[key] ?? Accumulated(title: item.title)
             if entry.author.isEmpty, !item.author.isEmpty { entry.author = item.author }
@@ -84,7 +76,7 @@ enum BookTasteProfileBuilder {
         var candidateByTitle: [String: SearchBookItem] = [:]
         var candidateByAuthor: [String: SearchBookItem] = [:]
         for item in candidates {
-            candidateByTitle[normalizeTitle(item.bookName)] = item
+            candidateByTitle[BookRankingEngine.normalized(item.bookName)] = item
             if let author = item.author, RecommendationKeywordPlanner.isMeaningfulAuthor(author) {
                 candidateByAuthor[author.lowercased()] = item
             }
@@ -100,18 +92,19 @@ enum BookTasteProfileBuilder {
         var orientationWeights: [String: Double] = [:]
         var genreRepresentativeTitles: [String: String] = [:]
         var authorRepresentativeTitles: [String: String] = [:]
-        let ranked = books.values.sorted { $0.weight > $1.weight }
+        let ranked = books.values.sorted { BookRankingEngine.safeDescendingScore($0.weight, $1.weight) }
         for entry in ranked {
             guard entry.weight > 0.01 else { continue }
             // 本地分类优先（book_category 表回填，键为归一化书名+作者）；
             // 无本地分类的老数据回退候选池反查，不丢已有画像信号。
-            let localKey = normalizeTitle(entry.title) + "\u{1F}" + normalizeTitle(entry.author)
+            let normalizedTitle = BookRankingEngine.normalized(entry.title)
+            let localKey = normalizedTitle + "\u{1F}" + BookRankingEngine.normalized(entry.author)
             let taxonomy: ContentTaxonomyResult
             let matches: [(name: String, confidence: Double)]
             if let localCategory = localCategories[localKey] {
                 taxonomy = ContentTaxonomy.classify(category: localCategory)
             } else {
-                var matched = candidateByTitle[normalizeTitle(entry.title)]
+                var matched = candidateByTitle[normalizedTitle]
                 if matched == nil, RecommendationKeywordPlanner.isMeaningfulAuthor(entry.author) {
                     matched = candidateByAuthor[entry.author.lowercased()]
                 }
@@ -153,20 +146,29 @@ enum BookTasteProfileBuilder {
         }
 
         // 收敛到 Top N，避免画像无限膨胀。
-        profile.genreWeights = Dictionary(uniqueKeysWithValues: profile.genreWeights.sorted { $0.value > $1.value }.prefix(8).map { ($0.key, $0.value) })
+        func topEntries(_ map: [String: Double], limit: Int) -> [String: Double] {
+            Dictionary(
+                uniqueKeysWithValues: map
+                    .filter { $0.value.isFinite }
+                    .sorted { BookRankingEngine.safeDescendingScore($0.value, $1.value) }
+                    .prefix(limit)
+                    .map { ($0.key, $0.value) }
+            )
+        }
+        profile.genreWeights = topEntries(profile.genreWeights, limit: 8)
         if !standardGenreWeights.isEmpty {
-            profile.standardGenreWeights = Dictionary(uniqueKeysWithValues: standardGenreWeights.sorted { $0.value > $1.value }.prefix(12).map { ($0.key, $0.value) })
+            profile.standardGenreWeights = topEntries(standardGenreWeights, limit: 12)
         }
         if !channelWeights.isEmpty {
-            profile.channelWeights = Dictionary(uniqueKeysWithValues: channelWeights.sorted { $0.value > $1.value }.prefix(6).map { ($0.key, $0.value) })
+            profile.channelWeights = topEntries(channelWeights, limit: 6)
         }
         if !subtagWeights.isEmpty {
-            profile.subtagWeights = Dictionary(uniqueKeysWithValues: subtagWeights.sorted { $0.value > $1.value }.prefix(16).map { ($0.key, $0.value) })
+            profile.subtagWeights = topEntries(subtagWeights, limit: 16)
         }
         if !orientationWeights.isEmpty {
-            profile.orientationWeights = Dictionary(uniqueKeysWithValues: orientationWeights.sorted { $0.value > $1.value }.prefix(4).map { ($0.key, $0.value) })
+            profile.orientationWeights = topEntries(orientationWeights, limit: 4)
         }
-        profile.authorWeights = Dictionary(uniqueKeysWithValues: profile.authorWeights.sorted { $0.value > $1.value }.prefix(12).map { ($0.key, $0.value) })
+        profile.authorWeights = topEntries(profile.authorWeights, limit: 12)
         let keptGenreKeys = Set(profile.genreWeights.keys).union(profile.standardGenreWeights?.keys ?? [:].keys)
         let keptGenreReps = genreRepresentativeTitles.filter { keptGenreKeys.contains($0.key) }
         if !keptGenreReps.isEmpty {
@@ -176,9 +178,9 @@ enum BookTasteProfileBuilder {
         if !keptAuthorReps.isEmpty {
             profile.authorRepresentativeTitles = keptAuthorReps
         }
-        profile.mediaWeights = Dictionary(uniqueKeysWithValues: profile.mediaWeights.sorted { $0.value > $1.value }.prefix(5).map { ($0.key, $0.value) })
+        profile.mediaWeights = topEntries(profile.mediaWeights, limit: 5)
         profile.representativeTitles = Array(ranked.prefix(6).map(\.title))
-        profile.recentBookTitles = Array(ranked.prefix(40).map { normalizeTitle($0.title) })
+        profile.recentBookTitles = Array(ranked.prefix(40).map { BookRankingEngine.normalized($0.title) })
 
         profile.fingerprint = fingerprint
         BookTasteProfileStore.save(profile)

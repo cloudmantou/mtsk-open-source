@@ -605,6 +605,7 @@ final class RecommendationFeedViewModel: ObservableObject {
         pendingPostPipelineDeficitCheck = nil
         filterActionGeneration &+= 1
         exposedKeysThisSession = []
+        rankingKeys = []
         rankingRanks = [:]
         pendingDetailSession = nil
         reload(advanceKeyword: false, isUserInitiated: true)

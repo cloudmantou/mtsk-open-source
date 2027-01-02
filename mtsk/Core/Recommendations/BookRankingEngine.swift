@@ -110,11 +110,11 @@ enum BookRankingEngine {
             return profile?.genreWeights ?? [:]
         }()
         let usesStandardGenres = !(profile?.standardGenreWeights?.isEmpty ?? true)
-        let maxGenre = max(1.0, activeGenreWeights.values.max() ?? 1.0)
-        let maxChannel = max(1.0, profile?.channelWeights?.values.max() ?? 1.0)
-        let maxSubtag = max(1.0, profile?.subtagWeights?.values.max() ?? 1.0)
-        let maxAuthor = max(1.0, profile?.authorWeights.values.max() ?? 1.0)
-        let maxMedia = max(1.0, profile?.mediaWeights.values.max() ?? 1.0)
+        let maxGenre = Self.safeMaxWeight(activeGenreWeights.values)
+        let maxChannel = Self.safeMaxWeight(profile?.channelWeights?.values)
+        let maxSubtag = Self.safeMaxWeight(profile?.subtagWeights?.values)
+        let maxAuthor = Self.safeMaxWeight(profile?.authorWeights.values)
+        let maxMedia = Self.safeMaxWeight(profile?.mediaWeights.values)
         let legacyFallbackTitle = profile?.representativeTitles.first
 
         var scoredUnsorted: [RecommendedBook] = []
@@ -143,7 +143,7 @@ enum BookRankingEngine {
             )
         }
         guard !Task.isCancelled else { return [] }
-        let scored = scoredUnsorted.sorted { $0.score > $1.score }
+        let scored = scoredUnsorted.sorted { Self.safeDescendingScore($0.score, $1.score) }
 
         // 4. Diversity & Quota Selector
         // 有通道配额时直接把保留了每通道头部 `limit` 本的 `capped` 送入 `applyQuotaMix`：
@@ -305,9 +305,9 @@ enum BookRankingEngine {
             // 性向 / CP 隔离：命中用户偏好取向时加权；未读过纯爱/百合/女尊时轻度降权避免串推。
             if !taxonomy.orientations.isEmpty {
                 let orientationWeights = profile.orientationWeights ?? [:]
-                let maxOrientation = max(orientationWeights.values.max() ?? 0, 0.0001)
-                let matchedOrientationWeight = taxonomy.orientations.compactMap { orientationWeights[$0.rawValue] }.max()
-                if let matchedOrientationWeight {
+                let maxOrientation = max(orientationWeights.values.filter(\.isFinite).max() ?? 0, 0.0001)
+                let matchedOrientationWeight = taxonomy.orientations.compactMap { orientationWeights[$0.rawValue] }.filter(\.isFinite).max()
+                if let matchedOrientationWeight, matchedOrientationWeight > 0 {
                     taste += (matchedOrientationWeight / maxOrientation) * weights.channel
                 } else if taxonomy.orientations.contains(where: \.requiresExplicitPreference) {
                     taste -= 0.35
@@ -380,7 +380,7 @@ enum BookRankingEngine {
 
         // SourceExperienceScorer
         var sourceExperience = 0.0
-        if let cred = sourceCredScores[item.sourceID] {
+        if let cred = sourceCredScores[item.sourceID], cred.isFinite {
             sourceExperience += ((cred - 50.0) / 50.0) * weights.sourceExperience
         }
         if let sourceScore = feedback.sourceScores[item.sourceID] {
@@ -399,7 +399,8 @@ enum BookRankingEngine {
             + sessionSeen
 
         let jitter = stableJitter(item.id, seed: seed) * (personalized ? weights.jitterPersonalized : weights.jitterPlain)
-        let total = taste + trueHeat + sourceExperience + metadataFreshness + jitter - negative
+        let rawTotal = taste + trueHeat + sourceExperience + metadataFreshness + jitter - negative
+        let total = rawTotal.isFinite ? rawTotal : 0.0
 
         if entry.uniqueOriginCount > 1 {
             reason += String(localized: " · \(entry.uniqueOriginCount) 个书源可读")
@@ -728,7 +729,7 @@ enum BookRankingEngine {
     private static func familiarGenreSet(from profile: UserTasteProfile?) -> Set<String> {
         guard let profile else { return [] }
         if let standard = profile.standardGenreWeights, !standard.isEmpty {
-            return Set(standard.sorted { $0.value > $1.value }.prefix(2).map(\.key))
+            return Set(standard.sorted { Self.safeDescendingScore($0.value, $1.value) }.prefix(2).map(\.key))
         }
         return ContentTaxonomy.expandedGenreNames(profile.topGenres.prefix(2))
     }
@@ -833,8 +834,8 @@ enum BookRankingEngine {
         let rightQuality = qualityScore(rhs)
         if leftQuality != rightQuality { return leftQuality > rightQuality }
         if !sourceCredScores.isEmpty {
-            let leftCred = sourceCredScores[lhs.sourceID] ?? SourceIntelligenceScorer.coldStartBaseline
-            let rightCred = sourceCredScores[rhs.sourceID] ?? SourceIntelligenceScorer.coldStartBaseline
+            let leftCred = sourceCredScores[lhs.sourceID].flatMap { $0.isFinite ? $0 : nil } ?? SourceIntelligenceScorer.coldStartBaseline
+            let rightCred = sourceCredScores[rhs.sourceID].flatMap { $0.isFinite ? $0 : nil } ?? SourceIntelligenceScorer.coldStartBaseline
             if abs(leftCred - rightCred) > 0.1 { return leftCred > rightCred }
         }
         if lhs.weight != rhs.weight { return lhs.weight > rhs.weight }
@@ -984,16 +985,31 @@ enum BookRankingEngine {
             guard entry.score > 0, authorIndex > 0 || sourceIndex > 0 else { return entry }
             let authorFactor = max(weights.authorDiversityFloor, pow(weights.authorDiversityDecay, Double(authorIndex)))
             let sourceFactor = max(weights.sourceDiversityFloor, pow(weights.sourceDiversityDecay, Double(sourceIndex)))
+            let rawAdjustedScore = entry.score * authorFactor * sourceFactor
+            let adjustedScore = rawAdjustedScore.isFinite ? rawAdjustedScore : 0.0
             return RecommendedBook(
                 item: entry.item,
-                score: entry.score * authorFactor * sourceFactor,
+                score: adjustedScore,
                 reason: entry.reason,
                 genre: entry.genre,
                 mediaKind: entry.mediaKind,
                 scoreBreakdown: entry.scoreBreakdown
             )
         }
-        return adjusted.sorted { $0.score > $1.score }
+        return adjusted.sorted { Self.safeDescendingScore($0.score, $1.score) }
+    }
+
+    /// 严格弱序降序比较器：防止持久化 JSON 或异常权重混入 `NaN` 违反严格弱序导致 Swift `sort` 运行时崩溃。
+    static func safeDescendingScore(_ lhs: Double, _ rhs: Double) -> Bool {
+        if lhs.isNaN { return false }
+        if rhs.isNaN { return true }
+        return lhs > rhs
+    }
+
+    private static func safeMaxWeight(_ values: Dictionary<String, Double>.Values?) -> Double {
+        guard let values else { return 1.0 }
+        let maxFinite = values.filter(\.isFinite).max() ?? 1.0
+        return max(1.0, maxFinite)
     }
 
     /// 媒介权重表（ReadingMediaType.rawValue）使用的 key；视频不参与文字 / 漫画 / 听书画像加权。

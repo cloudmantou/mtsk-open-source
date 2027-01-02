@@ -122,25 +122,22 @@ enum RecommendationKeywordPlanner {
             case .full:
                 // 全量亲和：均衡/贴合给 2 条个性化 + 1 热门 + 1 探索；「多换口味」给 1 个性化 + 1 热门 + 2 探索。
                 if let profile {
-                    let genres = profile.topGenres
-                    if !genres.isEmpty {
-                        let genre = genres[((rotation % genres.count) + genres.count) % genres.count]
+                    if let genre = rotated(profile.topGenres, rotation: rotation, count: 1).first {
                         routes.append(RecommendationRecallRoute(lane: .personalized, keyword: genre))
                     }
                     if exploreCount < 2 {
                         let topAuthors = profile.authorWeights
-                            .sorted { $0.value > $1.value }
+                            .sorted { BookRankingEngine.safeDescendingScore($0.value, $1.value) }
                             .map(\.key)
                             .filter(isSearchableAuthorKeyword)
                             .prefix(5)
                         let topSubtags = (profile.subtagWeights ?? [:])
-                            .sorted { $0.value > $1.value }
+                            .sorted { BookRankingEngine.safeDescendingScore($0.value, $1.value) }
                             .prefix(3)
                             .map(\.key)
                             .filter { !$0.isEmpty }
                         let rotatingPool = Array(topAuthors) + topSubtags
-                        if !rotatingPool.isEmpty {
-                            let keyword = rotatingPool[((rotation % rotatingPool.count) + rotatingPool.count) % rotatingPool.count]
+                        if let keyword = rotated(rotatingPool, rotation: rotation, count: 1).first {
                             routes.append(RecommendationRecallRoute(lane: .personalized, keyword: keyword))
                         }
                     }
@@ -196,8 +193,11 @@ enum RecommendationKeywordPlanner {
         count: Int
     ) -> [String] {
         guard count > 0 else { return [] }
-        let known = Set(profile?.genreWeights.keys ?? [:].keys)
-            .union(routes.map { $0.keyword.trimmingCharacters(in: .whitespacesAndNewlines) })
+        var known = ContentTaxonomy.expandedGenreNames(profile?.genreWeights.keys ?? [:].keys)
+        if let standardKeys = profile?.standardGenreWeights?.keys {
+            known.formUnion(ContentTaxonomy.expandedGenreNames(standardKeys))
+        }
+        known.formUnion(ContentTaxonomy.expandedGenreNames(routes.map(\.keyword)))
         let pool = BookRecommendationGenre.names.filter { !known.contains($0) }
         guard !pool.isEmpty else { return [] }
         return rotated(pool, rotation: rotation, count: count)

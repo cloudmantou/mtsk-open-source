@@ -701,7 +701,7 @@ struct RecommendedBooksPage: View {
             heroOffsetChangeGeneration += 1
             let generation = heroOffsetChangeGeneration
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
-                if heroOffsetChangeGeneration == generation { isHeroDragging = false }
+                if self.heroOffsetChangeGeneration == generation { self.isHeroDragging = false }
             }
         }
 
@@ -721,7 +721,7 @@ struct RecommendedBooksPage: View {
                 scrollProxy.scrollTo(id, anchor: .leading)
             }
             DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
-                if programmaticHeroTargetID == id { programmaticHeroTargetID = nil }
+                if self.programmaticHeroTargetID == id { self.programmaticHeroTargetID = nil }
             }
         }
 
@@ -734,7 +734,7 @@ struct RecommendedBooksPage: View {
             programmaticHeroTargetID = targetID
             scrollProxy.scrollTo(targetID, anchor: .leading)
             DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
-                if programmaticHeroTargetID == targetID { programmaticHeroTargetID = nil }
+                if self.programmaticHeroTargetID == targetID { self.programmaticHeroTargetID = nil }
             }
         }
 
@@ -1395,21 +1395,21 @@ private struct RecommendationTasteSheet: View {
 
     private var topChannels: [String] {
         (viewModel.profile?.channelWeights ?? [:])
-            .sorted { $0.value > $1.value }
+            .sorted { BookRankingEngine.safeDescendingScore($0.value, $1.value) }
             .prefix(6)
             .map(\.key)
     }
 
     private var topGenres: [String] {
         let muted = viewModel.feedbackSnapshot.negativeGenres
-        return Array((viewModel.profile?.topGenres ?? []).filter { muted[$0] == nil }.prefix(8))
+        return Array((viewModel.profile?.preferredGenres ?? []).filter { muted[$0] == nil }.prefix(8))
     }
 
     private var topSubtags: [String] {
         let muted = viewModel.feedbackSnapshot.negativeSubtags
         return (viewModel.profile?.subtagWeights ?? [:])
             .filter { muted[$0.key] == nil }
-            .sorted { $0.value > $1.value }
+            .sorted { BookRankingEngine.safeDescendingScore($0.value, $1.value) }
             .prefix(10)
             .map(\.key)
     }
@@ -1418,7 +1418,7 @@ private struct RecommendationTasteSheet: View {
         let muted = viewModel.feedbackSnapshot.negativeAuthors
         return (viewModel.profile?.authorWeights ?? [:])
             .filter { muted[$0.key] == nil && RecommendationKeywordPlanner.isMeaningfulAuthor($0.key) }
-            .sorted { $0.value > $1.value }
+            .sorted { BookRankingEngine.safeDescendingScore($0.value, $1.value) }
             .prefix(8)
             .map(\.key)
     }

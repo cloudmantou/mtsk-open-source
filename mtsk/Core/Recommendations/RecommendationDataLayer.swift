@@ -642,7 +642,8 @@ enum RecommendationSourceSampling {
             if lhsAt != rhsAt { return lhsAt < rhsAt }
             let lhsScore = healthScore(lhs.element)
             let rhsScore = healthScore(rhs.element)
-            if lhsScore != rhsScore { return lhsScore > rhsScore }
+            if lhsScore.isNaN != rhsScore.isNaN { return !lhsScore.isNaN }
+            if !lhsScore.isNaN, lhsScore != rhsScore { return lhsScore > rhsScore }
             if alias(lhs.element) != alias(rhs.element) {
                 return alias(lhs.element) < alias(rhs.element)
             }
@@ -679,7 +680,8 @@ enum RecommendationSourceSampling {
                 return (source, healthScore(source) + bonus, alias(source))
             }
             .sorted { lhs, rhs in
-                if abs(lhs.ucb - rhs.ucb) > 0.0001 { return lhs.ucb > rhs.ucb }
+                if lhs.ucb.isNaN != rhs.ucb.isNaN { return !lhs.ucb.isNaN }
+                if !lhs.ucb.isNaN, abs(lhs.ucb - rhs.ucb) > 0.0001 { return lhs.ucb > rhs.ucb }
                 return lhs.alias < rhs.alias
             }
             .prefix(limit)
@@ -712,8 +714,8 @@ enum RecommendationSourceSampling {
 
         // 健康分量化成 0.1 桶：快稳源整体靠前，桶内不打乱权重/用量排序。
         let ordered = deduped.enumerated().sorted { lhs, rhs in
-            let lhsBucket = Int(healthScore(lhs.element) * 10)
-            let rhsBucket = Int(healthScore(rhs.element) * 10)
+            let lhsBucket = RecommendationRankingRecall.healthBucket(healthScore(lhs.element))
+            let rhsBucket = RecommendationRankingRecall.healthBucket(healthScore(rhs.element))
             if lhsBucket != rhsBucket { return lhsBucket > rhsBucket }
             return lhs.offset < rhs.offset
         }.map(\.element)
@@ -946,8 +948,8 @@ enum RecommendationRankingRecall {
             .filter { $0.isDiscoverEligible && !$0.requiresWebView && !$0.isDead }
             .sorted { lhs, rhs in
                 if lhs.isVerticalMatch != rhs.isVerticalMatch { return lhs.isVerticalMatch }
-                let lhsBucket = Int(lhs.healthScore * 10)
-                let rhsBucket = Int(rhs.healthScore * 10)
+                let lhsBucket = Self.healthBucket(lhs.healthScore)
+                let rhsBucket = Self.healthBucket(rhs.healthScore)
                 if lhsBucket != rhsBucket { return lhsBucket > rhsBucket }
                 return lhs.weight != rhs.weight ? lhs.weight > rhs.weight : lhs.alias < rhs.alias
             }
@@ -1098,6 +1100,11 @@ enum RecommendationRankingRecall {
             append(fallbackCategory, lane: .popular)
         }
         return selected
+    }
+
+    fileprivate static func healthBucket(_ raw: Double) -> Int {
+        guard raw.isFinite else { return 0 }
+        return Int(min(1.0, max(0.0, raw)) * 10)
     }
 }
 

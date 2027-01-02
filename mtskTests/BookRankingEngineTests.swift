@@ -1135,4 +1135,51 @@ final class BookRankingEngineTests: XCTestCase {
         XCTAssertEqual(ranked[0].item.sourceID, "src-rich")
         XCTAssertEqual(ranked[0].reason, "换个口味 · 轻小说同人")
     }
+
+    /// 持久化权重或来源评分混入 NaN/Inf 时不得违反严格弱序崩溃，且探索题材排除同时覆盖 21 类细粒度权重。
+    func testSafeDescendingOrderHandlesNaNWeightsAndExploreExcludesStandardGenres() {
+        XCTAssertFalse(BookRankingEngine.safeDescendingScore(.nan, 1.0))
+        XCTAssertTrue(BookRankingEngine.safeDescendingScore(1.0, .nan))
+        XCTAssertFalse(BookRankingEngine.safeDescendingScore(.nan, .nan))
+        XCTAssertTrue(BookRankingEngine.safeDescendingScore(2.0, 1.0))
+
+        var profile = UserTasteProfile()
+        profile.genreWeights = ["玄幻": .nan, "科幻": 8.0]
+        profile.standardGenreWeights = [StandardGenre.xianxia.rawValue: 9.0, StandardGenre.dushi.rawValue: .nan]
+        profile.authorWeights = ["测试作者": .nan, "正常作者": 5.0]
+        profile.orientationWeights = ["纯爱": .nan]
+
+        XCTAssertEqual(profile.topGenres.first, "科幻")
+        XCTAssertEqual(profile.preferredGenres.first, StandardGenre.xianxia.rawValue)
+
+        let items = [
+            makeItem(0, category: "玄幻", sourceID: "s1", bookName: "书甲", author: "测试作者", desc: "简介"),
+            makeItem(1, category: "科幻", sourceID: "s2", bookName: "书乙", author: "正常作者", desc: "简介")
+        ]
+        let ranked = BookRankingEngine.rank(
+            candidates: items,
+            profile: profile,
+            excludedTitles: [],
+            dismissedIDs: [],
+            limit: 10,
+            sourceCredScores: ["s1": .nan, "s2": 80.0]
+        )
+        XCTAssertEqual(ranked.count, 2)
+        XCTAssertTrue(ranked.allSatisfy { $0.score.isFinite })
+
+        // standardGenreWeights 已含仙侠（但 legacy genreWeights 未含），探索词规划不应再把「仙侠」当未知探索题材。
+        var stdOnlyProfile = UserTasteProfile()
+        stdOnlyProfile.standardGenreWeights = [StandardGenre.xianxia.rawValue: 10.0]
+        for rotation in 0..<12 {
+            let routes = RecommendationKeywordPlanner.planRoutes(
+                profile: stdOnlyProfile,
+                historyKeywords: [],
+                historyCount: 15,
+                rotation: rotation,
+                explorationPreset: .adventurous
+            )
+            let exploreKeywords = routes.filter { $0.lane == .explore }.map(\.keyword)
+            XCTAssertFalse(exploreKeywords.contains("仙侠"), "rotation=\(rotation) 不应把 21 类已知题材「仙侠」再作为探索词")
+        }
+    }
 }

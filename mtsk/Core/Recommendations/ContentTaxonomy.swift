@@ -551,7 +551,8 @@ enum ContentTaxonomy {
                 return TaxonomyMatch(channel: resolvedChannel, genre: genre, confidence: confidence)
             }
             .sorted {
-                if $0.confidence != $1.confidence { return $0.confidence > $1.confidence }
+                if $0.confidence.isNaN != $1.confidence.isNaN { return !$0.confidence.isNaN }
+                if !$0.confidence.isNaN, $0.confidence != $1.confidence { return $0.confidence > $1.confidence }
                 let leftPrimary = compositePrimaryGenres.contains($0.genre)
                 let rightPrimary = compositePrimaryGenres.contains($1.genre)
                 if leftPrimary != rightPrimary { return leftPrimary }
@@ -602,7 +603,8 @@ enum ContentTaxonomy {
         return bucketScores
             .map { (name: $0.key, confidence: $0.value) }
             .sorted {
-                if $0.confidence != $1.confidence { return $0.confidence > $1.confidence }
+                if $0.confidence.isNaN != $1.confidence.isNaN { return !$0.confidence.isNaN }
+                if !$0.confidence.isNaN, $0.confidence != $1.confidence { return $0.confidence > $1.confidence }
                 return (legacyBucketRank[$0.name] ?? .max) < (legacyBucketRank[$1.name] ?? .max)
             }
     }

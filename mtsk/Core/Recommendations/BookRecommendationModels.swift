@@ -237,13 +237,13 @@ struct UserTasteProfile: Codable, Equatable, Sendable {
     }
 
     var topGenres: [String] {
-        genreWeights.sorted { $0.value > $1.value }.map(\.key)
+        genreWeights.sorted { BookRankingEngine.safeDescendingScore($0.value, $1.value) }.map(\.key)
     }
 
     /// 优先返回 21 类细粒度 Top 题材；旧画像缺该字段时自动回退旧 11 桶 `topGenres`。
     var preferredGenres: [String] {
         if let standardGenreWeights, !standardGenreWeights.isEmpty {
-            return standardGenreWeights.sorted { $0.value > $1.value }.map(\.key)
+            return standardGenreWeights.sorted { BookRankingEngine.safeDescendingScore($0.value, $1.value) }.map(\.key)
         }
         return topGenres
     }
