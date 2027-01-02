@@ -1,0 +1,2246 @@
+-- 红笺墨语 (HJMY) KOReader 流式同步阅读插件
+-- 能力：免全本下载即开即读、滑动窗口仅缓存当前章与后 N 章（默认 3 章）、在线书换源、双向阅读进度同步与冲突处理。
+
+local ConfirmBox = require("ui/widget/confirmbox")
+local DataStorage = require("datastorage")
+local Device = require("device")
+local Dispatcher = require("dispatcher")
+local Event = require("ui/event")
+local InfoMessage = require("ui/widget/infomessage")
+local InputDialog = require("ui/widget/inputdialog")
+local LuaSettings = require("luasettings")
+local Menu = require("ui/widget/menu")
+local NetworkMgr = require("ui/network/manager")
+local SpinWidget = require("ui/widget/spinwidget")
+local UIManager = require("ui/uimanager")
+local WidgetContainer = require("ui/widget/container/widgetcontainer")
+local logger = require("logger")
+local _ = require("gettext")
+
+local api = require("hjmy_api")
+local cache_mod = require("hjmy_cache")
+local lfs = cache_mod.lfs
+local prefetch_mod = require("hjmy_prefetch")
+local xhtml_mod = require("hjmy_xhtml")
+
+-- Transient handoff across ReaderUI teardown/recreation (showReader / switchDocument / reloadDocument).
+local PENDING_OPEN = {}
+
+local function resolve_plugin_dir()
+    local info = debug and debug.getinfo and debug.getinfo(1, "S")
+    local src = (info and info.source) or ""
+    if src:sub(1, 1) == "@" then
+        src = src:sub(2)
+    end
+    src = src:gsub("\\", "/")
+    local dir = src:match("^(.*)/[^/]+$")
+    if dir and dir ~= "" and lfs.attributes(dir .. "/_meta.lua", "mode") == "file" then
+        return dir
+    end
+    return nil
+end
+
+local PLUGIN_DIR = resolve_plugin_dir()
+local meta = nil
+if PLUGIN_DIR then
+    local ok_meta, loaded_meta = pcall(dofile, PLUGIN_DIR .. "/_meta.lua")
+    if ok_meta and type(loaded_meta) == "table" then
+        meta = loaded_meta
+    end
+end
+
+local HJMY = WidgetContainer:extend{
+    name = "hjmy",
+    is_doc_only = false,
+}
+
+local function detect_platform_hint()
+    if Device.isKindle and Device:isKindle() then
+        return "Kindle"
+    elseif Device.isKobo and Device:isKobo() then
+        return "Kobo"
+    elseif Device.isAndroid and Device:isAndroid() then
+        return "Android"
+    elseif Device.isPocketBook and Device:isPocketBook() then
+        return "PocketBook"
+    end
+    return tostring(Device.model or "KOReader")
+end
+
+function HJMY:init()
+    self.settings_path = DataStorage:getSettingsDir() .. "/hjmy.lua"
+    self.settings = LuaSettings:open(self.settings_path)
+    self.cache = cache_mod.new(DataStorage:getFullDataDir() .. "/cache/hjmy")
+    self.prefetch = prefetch_mod.new(UIManager)
+    self.user_agent = api.build_user_agent(detect_platform_hint())
+    self.plugin_version = tostring((meta and meta.version) or "1.2.0")
+    self.remote_plugin_version = nil
+    self.active_session = nil
+    self.sync_timer = nil
+    self.prefetch_timer = nil
+    self.remote_check_timer = nil
+    self.sync_fail_count = 0
+    self.sync_backoff_until = 0
+    self.hooks_installed = false
+    self.orig_rolling_goto_rel = nil
+    self.orig_paging_goto_rel = nil
+    self.orig_ui_end_of_book = nil
+
+    self:onDispatcherRegisterActions()
+    if self.ui and self.ui.menu then
+        self.ui.menu:registerToMainMenu(self)
+    end
+end
+
+function HJMY:getServerURL()
+    local raw = self.settings:readSetting("server_url")
+    return api.normalize_base_url(raw)
+end
+
+function HJMY:getPrefetchCount()
+    local n = tonumber(self.settings:readSetting("prefetch_count"))
+    if not n then
+        return cache_mod.DEFAULT_WINDOW_AFTER
+    end
+    n = math.floor(n)
+    local max_after = cache_mod.MAX_WINDOW_AFTER or 50
+    if n < 1 then return 1 end
+    if n > max_after then return max_after end
+    return n
+end
+
+function HJMY:resetSyncBackoff()
+    self.sync_fail_count = 0
+    self.sync_backoff_until = 0
+end
+
+function HJMY:isAutoSyncEnabled()
+    local v = self.settings:readSetting("auto_sync")
+    if v == nil then
+        return true
+    end
+    return v == true
+end
+
+function HJMY:apiOpts(timeout)
+    return {
+        timeout = timeout or api.DEFAULT_TIMEOUT,
+        user_agent = self.user_agent,
+    }
+end
+
+function HJMY:showToast(text, timeout)
+    UIManager:show(InfoMessage:new{
+        text = text,
+        timeout = timeout or 2.5,
+    })
+end
+
+function HJMY:onDispatcherRegisterActions()
+    Dispatcher:registerAction("hjmy_open_shelf", {
+        category = "none",
+        event = "HJMYOpenShelf",
+        title = _("红笺墨语：打开书架"),
+        general = true,
+    })
+    Dispatcher:registerAction("hjmy_open_toc", {
+        category = "none",
+        event = "HJMYOpenTOC",
+        title = _("红笺墨语：书籍目录"),
+        reader = true,
+    })
+    Dispatcher:registerAction("hjmy_switch_source", {
+        category = "none",
+        event = "HJMYSwitchSource",
+        title = _("红笺墨语：切换书源"),
+        reader = true,
+    })
+    Dispatcher:registerAction("hjmy_next_chapter", {
+        category = "none",
+        event = "HJMYNextChapter",
+        title = _("红笺墨语：下一章"),
+        reader = true,
+    })
+    Dispatcher:registerAction("hjmy_prev_chapter", {
+        category = "none",
+        event = "HJMYPrevChapter",
+        title = _("红笺墨语：上一章"),
+        reader = true,
+    })
+    Dispatcher:registerAction("hjmy_sync_progress", {
+        category = "none",
+        event = "HJMYSyncProgress",
+        title = _("红笺墨语：立即同步进度"),
+        reader = true,
+    })
+end
+
+function HJMY:onHJMYOpenShelf()
+    self:openBookshelfFlow()
+    return true
+end
+
+function HJMY:onHJMYOpenTOC()
+    if self.active_session then
+        self:showCatalogMenu()
+    else
+        self:showToast(_("当前打开的不是红笺墨语同步书籍。"))
+    end
+    return true
+end
+
+function HJMY:onHJMYSwitchSource()
+    if not self.active_session then
+        self:showToast(_("当前打开的不是红笺墨语同步书籍。"))
+        return true
+    end
+    if self.active_session.state.kind ~= "online" then
+        self:showToast(_("仅在线书籍支持切换书源。"))
+        return true
+    end
+    self:showSourceSwitchFlow(false)
+    return true
+end
+
+function HJMY:onHJMYNextChapter()
+    if self.active_session then
+        self:switchChapterRelative(1)
+    end
+    return true
+end
+
+function HJMY:onHJMYPrevChapter()
+    if self.active_session then
+        self:switchChapterRelative(-1)
+    end
+    return true
+end
+
+function HJMY:onHJMYSyncProgress()
+    if self.active_session then
+        self:syncProgressManual()
+    else
+        self:showToast(_("当前没有打开红笺墨语同步书籍。"))
+    end
+    return true
+end
+
+function HJMY:addToMainMenu(menu_items)
+    local sub_items = {
+        {
+            text = _("打开红笺书架"),
+            callback = function()
+                self:openBookshelfFlow()
+            end,
+        },
+        {
+            text = _("继续上次阅读"),
+            enabled_func = function()
+                local last_id = self.settings:readSetting("last_book_id")
+                return type(last_id) == "string" and last_id ~= ""
+            end,
+            callback = function()
+                self:resumeLastBook()
+            end,
+        },
+    }
+
+    if self.ui and self.ui.document then
+        sub_items[#sub_items + 1] = {
+            text = _("红笺书籍目录"),
+            enabled_func = function()
+                return self.active_session ~= nil
+            end,
+            callback = function()
+                self:showCatalogMenu()
+            end,
+        }
+        sub_items[#sub_items + 1] = {
+            text = _("切换书源（换源）"),
+            enabled_func = function()
+                return self.active_session ~= nil and self.active_session.state.kind == "online"
+            end,
+            callback = function()
+                self:showSourceSwitchFlow(false)
+            end,
+        }
+        sub_items[#sub_items + 1] = {
+            text = _("上一章"),
+            enabled_func = function()
+                return self.active_session ~= nil and (self.active_session.state.index or 0) > 0
+            end,
+            callback = function()
+                self:switchChapterRelative(-1)
+            end,
+        }
+        sub_items[#sub_items + 1] = {
+            text = _("下一章"),
+            enabled_func = function()
+                local s = self.active_session
+                if not s then return false end
+                local total = #(s.state.chapters or {})
+                return (s.state.index or 0) + 1 < total
+            end,
+            callback = function()
+                self:switchChapterRelative(1)
+            end,
+        }
+        sub_items[#sub_items + 1] = {
+            text = _("立即同步进度"),
+            enabled_func = function()
+                return self.active_session ~= nil
+            end,
+            callback = function()
+                self:syncProgressManual()
+            end,
+        }
+        sub_items[#sub_items + 1] = {
+            text = _("刷新目录与手机断点"),
+            enabled_func = function()
+                return self.active_session ~= nil
+            end,
+            callback = function()
+                self:refreshActiveCatalog()
+            end,
+        }
+        sub_items[#sub_items + 1] = {
+            text_func = function()
+                local s = self.active_session
+                if not s then
+                    return _("缓存状态：未打开红笺书籍")
+                end
+                local cur = s.state.index or 0
+                local total = #(s.state.chapters or {})
+                local ahead = self.cache:cached_ahead_count(s.book_id, cur, self:getPrefetchCount(), total)
+                return string.format("当前第 %d/%d 章 · 已预缓存后 %d 章", cur + 1, total, ahead)
+            end,
+            enabled = false,
+            separator = true,
+        }
+    end
+
+    sub_items[#sub_items + 1] = {
+        text_func = function()
+            local url = self:getServerURL()
+            if url then
+                return "服务器地址（" .. url .. "）"
+            end
+            return _("设置服务器地址…")
+        end,
+        callback = function()
+            self:promptServerURL()
+        end,
+    }
+    sub_items[#sub_items + 1] = {
+        text_func = function()
+            return string.format("预缓存后 %d 章（滑动窗口）", self:getPrefetchCount())
+        end,
+        callback = function()
+            self:promptPrefetchCount()
+        end,
+    }
+    sub_items[#sub_items + 1] = {
+        text = _("自动双向同步阅读进度"),
+        checked_func = function()
+            return self:isAutoSyncEnabled()
+        end,
+        callback = function()
+            local next_val = not self:isAutoSyncEnabled()
+            self.settings:saveSetting("auto_sync", next_val)
+            self.settings:flush()
+        end,
+    }
+    sub_items[#sub_items + 1] = {
+        text_func = function()
+            if self.remote_plugin_version and self.remote_plugin_version ~= "" and self.remote_plugin_version ~= self.plugin_version then
+                return string.format("从手机更新插件（v%s → v%s）", self.plugin_version, self.remote_plugin_version)
+            end
+            return string.format("从手机检查 / 更新插件（当前 v%s）", self.plugin_version)
+        end,
+        callback = function()
+            self:checkAndUpdatePlugin()
+        end,
+    }
+    sub_items[#sub_items + 1] = {
+        text = _("清理红笺临时缓存"),
+        callback = function()
+            UIManager:show(ConfirmBox:new{
+                text = _("确认清理本机所有红笺临时章节缓存？不影响手机上的书架与已同步进度。"),
+                ok_text = _("清理"),
+                ok_callback = function()
+                    self.prefetch:cancel()
+                    self.cache:clear_all()
+                    self:showToast(_("已清理红笺临时缓存。"))
+                end,
+            })
+        end,
+    }
+
+    menu_items.hjmy = {
+        text = _("红笺墨语"),
+        sorting_hint = "tools",
+        sub_item_table = sub_items,
+    }
+end
+
+function HJMY:promptServerURL(on_saved)
+    local current = self.settings:readSetting("server_url") or "http://192.168.1.100:9876"
+    local dialog
+    dialog = InputDialog:new{
+        title = _("红笺墨语局域网地址"),
+        input = current,
+        input_hint = "http://192.168.x.x:9876",
+        description = _("填写红笺墨语 App「局域网阅读」页面显示的地址与端口。"),
+        buttons = {
+            {
+                {
+                    text = _("取消"),
+                    id = "close",
+                    callback = function()
+                        UIManager:close(dialog)
+                    end,
+                },
+                {
+                    text = _("保存并连接"),
+                    is_enter_default = true,
+                    callback = function()
+                        local raw = dialog:getInputText()
+                        local normalized = api.normalize_base_url(raw)
+                        if not normalized then
+                            self:showToast(_("地址格式无效，请输入如 http://192.168.1.5:9876。"))
+                            return
+                        end
+                        self.settings:saveSetting("server_url", normalized)
+                        self.settings:flush()
+                        UIManager:close(dialog)
+                        if on_saved then
+                            on_saved(normalized)
+                        else
+                            self:showToast("已保存地址：" .. normalized)
+                        end
+                    end,
+                },
+            },
+        },
+    }
+    UIManager:show(dialog)
+    dialog:onShowKeyboard()
+end
+
+function HJMY:promptPrefetchCount()
+    local spin = SpinWidget:new{
+        title_text = _("滑动窗口预缓存章数"),
+        info_text = _("打开章节后在后台自动缓存后续章节（手机锁屏长读可调大至 20–50 章），并自动清理窗口外的旧临时文件。"),
+        value = self:getPrefetchCount(),
+        value_min = 1,
+        value_max = cache_mod.MAX_WINDOW_AFTER or 50,
+        value_step = 1,
+        default_value = cache_mod.DEFAULT_WINDOW_AFTER,
+        callback = function(widget)
+            local val = math.floor(tonumber(widget.value) or cache_mod.DEFAULT_WINDOW_AFTER)
+            self.settings:saveSetting("prefetch_count", val)
+            self.settings:flush()
+            self:showToast(string.format("已设置为预缓存后 %d 章", val))
+            if self.active_session then
+                self:schedulePrefetch()
+            end
+        end,
+    }
+    UIManager:show(spin)
+end
+
+-- MARK: - Bookshelf & Book Opening
+
+local function sort_books_recent_first(books)
+    table.sort(books, function(a, b)
+        local ta = tonumber(a.lastReadAt) or 0
+        local tb = tonumber(b.lastReadAt) or 0
+        if math.abs(ta - tb) > 0.001 then
+            return ta > tb
+        end
+        return tostring(a.title or "") < tostring(b.title or "")
+    end)
+end
+
+local function extract_text_books(session_data)
+    local list = {}
+    for _, b in ipairs((session_data and session_data.books) or {}) do
+        if b.media == "text" then
+            list[#list + 1] = b
+        end
+    end
+    sort_books_recent_first(list)
+    return list
+end
+
+function HJMY:openBookshelfFlow(initial_query)
+    local base_url = self:getServerURL()
+    if not base_url then
+        self:promptServerURL(function()
+            self:openBookshelfFlow(initial_query)
+        end)
+        return
+    end
+    NetworkMgr:runWhenOnline(function()
+        self:resetSyncBackoff()
+        local data, err = self:withLoadingNotice(_("正在连接红笺墨语书架…"), function()
+            return api.fetch_session(base_url, initial_query, self:apiOpts(12))
+        end)
+        if err then
+            self:showToast(err.message, 4)
+            return
+        end
+        if type(data.pluginVersion) == "string" and data.pluginVersion ~= "" then
+            self.remote_plugin_version = data.pluginVersion
+        end
+        local all_books = extract_text_books(data)
+        local shelves = data.shelves or { { id = "primary", name = "默认书架" } }
+        self:showBookshelfMenu(shelves, all_books, nil, initial_query, data.queryCanonical)
+    end)
+end
+
+function HJMY:showBookshelfMenu(shelves, all_books, selected_shelf, query, query_canonical)
+    selected_shelf = selected_shelf or self.settings:readSetting("active_shelf") or "all"
+    local shelf_valid = (selected_shelf == "all")
+    local shelf_name = "全部书架"
+    for _, sh in ipairs(shelves) do
+        if sh.id == selected_shelf then
+            shelf_valid = true
+            shelf_name = sh.name or sh.id
+            break
+        end
+    end
+    if not shelf_valid then
+        selected_shelf = "all"
+        shelf_name = "全部书架"
+    end
+
+    local has_query = type(query) == "string" and query ~= ""
+    local normalized_q = has_query and query:lower():gsub("%s+", "") or nil
+    local canonical_q = (type(query_canonical) == "string" and query_canonical ~= "") and query_canonical or nil
+    local items = {}
+
+    if #shelves > 1 then
+        items[#items + 1] = {
+            text = "切换书架分组（当前：" .. shelf_name .. "）",
+            mandatory = tostring(#shelves) .. " 组",
+            callback = function()
+                self:showShelfPicker(shelves, all_books, query, canonical_q)
+            end,
+        }
+    end
+
+    items[#items + 1] = {
+        text = has_query and ("搜索过滤：" .. query .. "（点此修改或清空）") or _("搜索书名或作者（支持繁简）…"),
+        callback = function()
+            local d
+            d = InputDialog:new{
+                title = _("搜索红笺书架"),
+                input = query or "",
+                buttons = {
+                    {
+                        {
+                            text = _("清空"),
+                            callback = function()
+                                UIManager:close(d)
+                                self:showBookshelfMenu(shelves, all_books, selected_shelf, nil, nil)
+                            end,
+                        },
+                        {
+                            text = _("搜索"),
+                            is_enter_default = true,
+                            callback = function()
+                                local q = (d:getInputText() or ""):gsub("^%s+", ""):gsub("%s+$", "")
+                                UIManager:close(d)
+                                if q == "" then
+                                    self:showBookshelfMenu(shelves, all_books, selected_shelf, nil, nil)
+                                    return
+                                end
+                                local base_url = self:getServerURL()
+                                if base_url then
+                                    local data, err = self:withLoadingNotice(_("正在搜索红笺书架…"), function()
+                                        return api.fetch_session(base_url, q, self:apiOpts(8))
+                                    end)
+                                    if not err and data then
+                                        local fresh_books = extract_text_books(data)
+                                        local fresh_shelves = data.shelves or shelves
+                                        self:showBookshelfMenu(fresh_shelves, fresh_books, selected_shelf, q, data.queryCanonical)
+                                        return
+                                    end
+                                end
+                                self:showBookshelfMenu(shelves, all_books, selected_shelf, q, nil)
+                            end,
+                        },
+                    },
+                },
+            }
+            UIManager:show(d)
+            d:onShowKeyboard()
+        end,
+    }
+
+    local matched = 0
+    for _, book in ipairs(all_books) do
+        local shelf_ok = (selected_shelf == "all") or ((book.shelf or "primary") == selected_shelf)
+        local query_ok = true
+        if has_query then
+            if canonical_q and type(book.searchKey) == "string" and book.searchKey ~= "" then
+                query_ok = (book.searchKey:find(canonical_q, 1, true) ~= nil)
+            else
+                local t = (book.title or ""):lower():gsub("%s+", "")
+                local a = (book.author or ""):lower():gsub("%s+", "")
+                local sk = (book.searchKey or ""):lower()
+                query_ok = (t:find(normalized_q, 1, true) ~= nil)
+                    or (a:find(normalized_q, 1, true) ~= nil)
+                    or (sk ~= "" and sk:find(normalized_q, 1, true) ~= nil)
+            end
+        end
+        if shelf_ok and query_ok then
+            matched = matched + 1
+            local pct = math.floor(math.max(0, math.min(1, tonumber(book.progress) or 0)) * 100 + 0.5)
+            local kind_tag = (book.kind == "local") and "本地" or "在线"
+            local author_part = (book.author and book.author ~= "") and (" · " .. book.author) or ""
+            local chap_part = (book.chapterTitle and book.chapterTitle ~= "") and (" | " .. book.chapterTitle) or ""
+            items[#items + 1] = {
+                text = (book.title or "未命名") .. author_part .. chap_part,
+                mandatory = string.format("%s %d%%", kind_tag, pct),
+                book = book,
+                callback = function()
+                    self:openBookFromRemote(book)
+                end,
+            }
+        end
+    end
+
+    if matched == 0 then
+        items[#items + 1] = {
+            text = _("当前筛选下暂无可同步阅读的文字书籍"),
+            enabled = false,
+        }
+    end
+
+    if self.shelf_menu then
+        UIManager:close(self.shelf_menu)
+        self.shelf_menu = nil
+    end
+
+    local menu = Menu:new{
+        title = string.format("红笺墨语 · %s（%d 本）", shelf_name, matched),
+        item_table = items,
+        is_borderless = true,
+        is_popout = false,
+        single_line = false,
+        multilines_show_more_text = true,
+        onMenuChoice = function(_, item)
+            if item and item.callback then
+                item.callback()
+            end
+        end,
+        close_callback = function()
+            if self.shelf_menu then
+                UIManager:close(self.shelf_menu)
+                self.shelf_menu = nil
+            end
+        end,
+    }
+    self.shelf_menu = menu
+    UIManager:show(menu)
+end
+
+function HJMY:showShelfPicker(shelves, all_books, query, query_canonical)
+    local picker_items = {
+        {
+            text = _("全部书架"),
+            callback = function()
+                self.settings:saveSetting("active_shelf", "all")
+                self.settings:flush()
+                self:showBookshelfMenu(shelves, all_books, "all", query, query_canonical)
+            end,
+        },
+    }
+    for _, sh in ipairs(shelves) do
+        picker_items[#picker_items + 1] = {
+            text = sh.name or sh.id,
+            callback = function()
+                self.settings:saveSetting("active_shelf", sh.id)
+                self.settings:flush()
+                self:showBookshelfMenu(shelves, all_books, sh.id, query, query_canonical)
+            end,
+        }
+    end
+    local picker
+    picker = Menu:new{
+        title = _("选择红笺书架分组"),
+        item_table = picker_items,
+        is_borderless = true,
+        is_popout = false,
+        onMenuChoice = function(_, item)
+            UIManager:close(picker)
+            if item and item.callback then
+                item.callback()
+            end
+        end,
+        close_callback = function()
+            UIManager:close(picker)
+        end,
+    }
+    UIManager:show(picker)
+end
+
+function HJMY:resumeLastBook()
+    local last_id = self.settings:readSetting("last_book_id")
+    if not last_id or last_id == "" then
+        self:showToast(_("还没有通过红笺墨语打开过书籍。"))
+        return
+    end
+    local local_state = self.cache:read_state(last_id)
+    local base_url = self:getServerURL()
+    if base_url then
+        NetworkMgr:runWhenOnline(function()
+            self:openBookFromRemote({
+                id = last_id,
+                title = (local_state and local_state.title) or "红笺书籍",
+                author = (local_state and local_state.author) or "",
+            })
+        end)
+    elseif local_state then
+        self:openBookOfflineFallback(last_id, local_state)
+    else
+        self:promptServerURL()
+    end
+end
+
+function HJMY:openBookOfflineFallback(book_id, state)
+    local idx = math.floor(tonumber(state.index) or 0)
+    local ch = self.cache:read_chapter(book_id, idx)
+    if not ch then
+        self:showToast(_("当前离线且本章未缓存，请连接手机局域网后再试。"), 4)
+        return
+    end
+    self:renderAndOpenChapter(book_id, state, ch, "offset", tonumber(state.offset) or 0, false)
+end
+
+function HJMY:openBookFromRemote(book, force_refresh)
+    local base_url = self:getServerURL()
+    if not base_url then
+        self:promptServerURL()
+        return
+    end
+
+    local book_id = book.id
+    local existing_state = self.cache:read_state(book_id)
+    self:resetSyncBackoff()
+    local cat, err = self:withLoadingNotice(
+        string.format("正在打开《%s》…", tostring(book.title or "红笺书籍")),
+        function()
+            return api.fetch_catalog(base_url, book_id, force_refresh == true, self:apiOpts(20))
+        end
+    )
+    if err then
+        if err.network and existing_state then
+            self:showToast(_("未连上手机，尝试打开本地缓存章节…"), 2)
+            self:openBookOfflineFallback(book_id, existing_state)
+            return
+        end
+        self:showToast(err.message, 4)
+        return
+    end
+
+    local chapters = cat.chapters or {}
+    if #chapters == 0 then
+        self:showToast(_("这本书暂无可阅读章节。"), 3)
+        return
+    end
+
+    local resume = cat.resume or {}
+    local remote_index = math.max(0, math.min(#chapters - 1, math.floor(tonumber(resume.index) or 0)))
+    local remote_offset = math.max(0, math.floor(tonumber(resume.offset) or 0))
+    local remote_fraction = math.max(0, math.min(1, tonumber(resume.fraction) or 0))
+    local remote_rev = tostring(cat.progressRevision or "")
+
+    local new_state = {
+        book_id = book_id,
+        title = tostring(cat.title or book.title or "未命名"),
+        author = tostring(cat.author or book.author or ""),
+        kind = tostring(cat.kind or book.kind or "online"),
+        chapters = chapters,
+        index = remote_index,
+        offset = remote_offset,
+        base_revision = remote_rev,
+        writable = cat.writable ~= false,
+        pending_sync = false,
+        updated_at = os.time(),
+    }
+
+    local has_unsynced_local = existing_state
+        and existing_state.pending_sync == true
+        and (existing_state.index ~= remote_index or math.abs((existing_state.offset or 0) - remote_offset) > 80)
+
+    if has_unsynced_local then
+        local local_idx = math.max(0, math.min(#chapters - 1, math.floor(tonumber(existing_state.index) or 0)))
+        local local_title = chapters[local_idx + 1] or ("第 " .. tostring(local_idx + 1) .. " 章")
+        local remote_title = chapters[remote_index + 1] or ("第 " .. tostring(remote_index + 1) .. " 章")
+        UIManager:show(ConfirmBox:new{
+            text = string.format(
+                "检测到未同步进度：\n• 手机最新：%s\n• 本机上次：%s\n\n是否跳转到手机最新进度？",
+                remote_title,
+                local_title
+            ),
+            ok_text = _("用手机进度"),
+            cancel_text = _("保留本机并同步"),
+            ok_callback = function()
+                self:fetchAndOpenChapter(book_id, new_state, remote_index, "offset", remote_offset, false, {
+                    fraction = remote_fraction,
+                })
+            end,
+            cancel_callback = function()
+                new_state.index = local_idx
+                new_state.offset = math.max(0, math.floor(tonumber(existing_state.offset) or 0))
+                new_state.pending_sync = true
+                self:fetchAndOpenChapter(book_id, new_state, local_idx, "offset", new_state.offset, true)
+            end,
+        })
+        return
+    end
+
+    self:fetchAndOpenChapter(book_id, new_state, remote_index, "offset", remote_offset, false, {
+        fraction = remote_fraction,
+    })
+end
+
+function HJMY:withLoadingNotice(text, fn)
+    local notice = InfoMessage:new{ text = text }
+    UIManager:show(notice)
+    if UIManager.forceRePaint then
+        pcall(UIManager.forceRePaint, UIManager)
+    end
+    local ok, res, err = pcall(fn)
+    UIManager:close(notice)
+    if not ok then
+        return nil, { status = 0, code = "internal", message = tostring(res), network = false }
+    end
+    return res, err
+end
+
+-- MARK: - Source Switching (Kindle -> Phone SwitchBookSourceUseCase & CommitPreparedSourceSwitchUseCase)
+
+function HJMY:showSourceSwitchFlow(force_refresh)
+    local s = self.active_session
+    if not s then
+        return
+    end
+    if s.state.kind ~= "online" then
+        self:showToast(_("仅在线书籍支持切换书源。"))
+        return
+    end
+    local base_url = self:getServerURL()
+    if not base_url then
+        self:promptServerURL()
+        return
+    end
+
+    NetworkMgr:runWhenOnline(function()
+        local prompt = force_refresh and _("正在重新搜索可用书源，请稍候…") or _("正在通过手机搜索可用书源，请稍候…")
+        local data, err = self:withLoadingNotice(prompt, function()
+            return api.fetch_source_candidates(base_url, s.book_id, force_refresh == true, self:apiOpts(90))
+        end)
+
+        if err then
+            self:showToast(err.message, 4)
+            return
+        end
+
+        local list = data.candidates or {}
+        local current_source = tostring(data.currentSource or "")
+        local blocked_count = math.floor(tonumber(data.blockedCount) or 0)
+
+        local items = {
+            {
+                text = _("重新搜索候选书源"),
+                mandatory = "刷新",
+                callback = function()
+                    self:showSourceSwitchFlow(true)
+                end,
+            },
+        }
+        if current_source ~= "" then
+            items[#items + 1] = {
+                text = "当前书源：" .. current_source,
+                enabled = false,
+            }
+        end
+        if blocked_count > 0 then
+            items[#items + 1] = {
+                text = string.format("另有 %d 个书源需在手机端登录或验证后可用", blocked_count),
+                enabled = false,
+            }
+        end
+
+        if #list == 0 then
+            items[#items + 1] = {
+                text = _("暂未搜到其他可用书源，可尝试刷新或检查手机书源"),
+                enabled = false,
+            }
+        else
+            for _, cand in ipairs(list) do
+                local name = tostring(cand.sourceName or "未命名书源")
+                local last_ch = (type(cand.lastChapterTitle) == "string" and cand.lastChapterTitle ~= "")
+                    and (" · " .. cand.lastChapterTitle) or ""
+                local match_label = tostring(cand.matchLabel or "")
+                local ms = tonumber(cand.respondTimeMs)
+                local right_label = match_label
+                if ms and ms > 0 then
+                    right_label = (right_label ~= "" and (right_label .. " ") or "") .. string.format("%dms", math.floor(ms))
+                end
+                items[#items + 1] = {
+                    text = name .. last_ch,
+                    mandatory = right_label,
+                    candidate = cand,
+                    callback = function()
+                        self:executeSourceSwitch(cand, false)
+                    end,
+                }
+            end
+        end
+
+        if self.source_menu then
+            UIManager:close(self.source_menu)
+            self.source_menu = nil
+        end
+
+        local menu = Menu:new{
+            title = string.format("切换书源 · %s（%d 个候选）", s.state.title or "在线书", #list),
+            item_table = items,
+            is_borderless = true,
+            is_popout = false,
+            single_line = false,
+            multilines_show_more_text = true,
+            onMenuChoice = function(_, item)
+                if item and item.callback then
+                    if self.source_menu then
+                        UIManager:close(self.source_menu)
+                        self.source_menu = nil
+                    end
+                    local cb = item.callback
+                    UIManager:nextTick(function()
+                        cb()
+                    end)
+                end
+            end,
+            close_callback = function()
+                if self.source_menu then
+                    UIManager:close(self.source_menu)
+                    self.source_menu = nil
+                end
+            end,
+        }
+        self.source_menu = menu
+        UIManager:show(menu)
+    end)
+end
+
+function HJMY:executeSourceSwitch(candidate, overwrite)
+    local s = self.active_session
+    if not s or s.switching then
+        return
+    end
+    local base_url = self:getServerURL()
+    if not base_url then
+        self:promptServerURL()
+        return
+    end
+
+    self:resetSyncBackoff()
+    local current_offset = self:readCurrentUTF16Offset()
+    s.state.offset = current_offset
+    local total_utf16 = (s.indexed and tonumber(s.indexed.total_utf16)) or 0
+    local chapter_fraction = (total_utf16 > 0) and math.max(0, math.min(1, current_offset / total_utf16)) or 0
+
+    local source_name = tostring(candidate.sourceName or "目标书源")
+    local res, err = self:withLoadingNotice(
+        string.format("正在切换到「%s」并校验正文，请稍候…", source_name),
+        function()
+            return api.switch_source(base_url, {
+                book_id = s.book_id,
+                candidate_id = candidate.candidateId,
+                chapter_index = s.state.index or 0,
+                chapter_fraction = chapter_fraction,
+                overwrite = overwrite == true,
+            }, self:apiOpts(95))
+        end
+    )
+
+    if err then
+        if err.status == 409 and err.code == "source_conflict" then
+            local p = err.payload or {}
+            local target_name = tostring(p.targetSourceName or source_name)
+            local existing_ch = (type(p.existingChapterTitle) == "string" and p.existingChapterTitle ~= "")
+                and ("\n• 已有进度：" .. p.existingChapterTitle) or ""
+            UIManager:show(ConfirmBox:new{
+                text = string.format(
+                    "目标书源「%s」在手机书架中已存在记录。%s\n\n是否覆盖手机端原有记录并切换到该书源？",
+                    target_name,
+                    existing_ch
+                ),
+                ok_text = _("覆盖并切换"),
+                cancel_text = _("取消"),
+                ok_callback = function()
+                    self:executeSourceSwitch(candidate, true)
+                end,
+            })
+            return
+        end
+        self:showToast(err.message, 4.5)
+        return
+    end
+
+    local new_book_id = tostring(res.bookId or "")
+    local chapters = res.chapters or {}
+    if new_book_id == "" or #chapters == 0 then
+        self:showToast(_("换源成功但返回目录为空，请重新打开书架。"), 4)
+        return
+    end
+
+    local old_book_id = s.book_id
+    s.switching = true
+    self:cancelTimers()
+    self.prefetch:cancel()
+
+    -- Flush current typography settings before copying .sdr; old files/sdr are cleaned after switchDocument closes old book.
+    local cleanup_old_id = nil
+    if old_book_id ~= new_book_id then
+        if self.ui and self.ui.doc_settings and self.ui.doc_settings.flush then
+            pcall(self.ui.doc_settings.flush, self.ui.doc_settings)
+        end
+        self.cache:migrate_book_sdr(old_book_id, new_book_id)
+        cleanup_old_id = old_book_id
+    else
+        self.cache:prune_window(new_book_id, -999, 0, 0)
+    end
+
+    local resume = res.resume or {}
+    local mapped_index = math.max(0, math.min(#chapters - 1, math.floor(tonumber(resume.index) or 0)))
+    local mapped_offset = math.max(0, math.floor(tonumber(resume.offset) or 0))
+    local new_rev = tostring(res.progressRevision or "")
+    local final_source_name = tostring(res.sourceName or source_name)
+
+    if type(res.chapter) == "table" and type(res.chapter.text) == "string" then
+        self.cache:write_chapter(new_book_id, mapped_index, res.chapter)
+    end
+
+    local new_state = {
+        book_id = new_book_id,
+        title = tostring(res.title or s.state.title or "未命名"),
+        author = tostring(res.author or s.state.author or ""),
+        kind = "online",
+        source_name = final_source_name,
+        chapters = chapters,
+        index = mapped_index,
+        offset = mapped_offset,
+        base_revision = new_rev,
+        writable = res.writable ~= false,
+        pending_sync = false,
+        updated_at = os.time(),
+    }
+
+    local toast_after = res.isFallbackToFirstChapter
+        and string.format("已切换至「%s」（未匹配原章节，已跳至第一章）", final_source_name)
+        or string.format("已切换至「%s」", final_source_name)
+
+    local ok = self:fetchAndOpenChapter(new_book_id, new_state, mapped_index, "offset", mapped_offset, false, {
+        fraction = math.max(0, math.min(1, tonumber(resume.fraction) or 0)),
+        toast_after_open = toast_after,
+        cleanup_old_book_id = cleanup_old_id,
+    })
+    if not ok and self.active_session == s then
+        s.switching = false
+    end
+end
+
+function HJMY:fetchAndOpenChapter(book_id, state, target_index, open_mode, target_offset, sync_on_open, open_extras)
+    local base_url = self:getServerURL()
+    local ch = self.cache:read_chapter(book_id, target_index)
+    if not ch then
+        if not base_url then
+            self:showToast(_("未配置红笺墨语服务器地址。"), 3)
+            return false
+        end
+        local chapter_label = (state.chapters and state.chapters[target_index + 1])
+            or string.format("第 %d 章", target_index + 1)
+        local fetched, err = self:withLoadingNotice(
+            string.format("正在加载：%s…", tostring(chapter_label)),
+            function()
+                return api.fetch_chapter(base_url, book_id, target_index, self:apiOpts(25))
+            end
+        )
+        if err then
+            self:showToast(err.message, 4)
+            return false
+        end
+        self:resetSyncBackoff()
+        self.cache:write_chapter(book_id, target_index, fetched)
+        ch = self.cache:read_chapter(book_id, target_index) or fetched
+        if fetched.progressRevision and (not state.base_revision or state.base_revision == "") then
+            state.base_revision = tostring(fetched.progressRevision)
+        end
+    end
+
+    state.index = target_index
+    state.content_revision = tostring(ch.revision or "")
+    if open_mode == "offset" then
+        state.offset = math.max(0, math.floor(tonumber(target_offset) or 0))
+    elseif open_mode == "start" then
+        state.offset = 0
+    elseif open_mode == "end" then
+        state.offset = xhtml_mod.utf16_length(ch.text or "")
+    end
+    state.updated_at = os.time()
+
+    self.cache:prune_window(book_id, target_index, self:getPrefetchCount(), cache_mod.DEFAULT_WINDOW_BEFORE)
+    self.cache:write_state(book_id, state)
+
+    self.settings:saveSetting("last_book_id", book_id)
+    self.settings:flush()
+
+    if self.shelf_menu then
+        UIManager:close(self.shelf_menu)
+        self.shelf_menu = nil
+    end
+
+    self:renderAndOpenChapter(book_id, state, ch, open_mode, target_offset, sync_on_open, open_extras)
+    return true
+end
+
+function HJMY:buildChapterXHTMLWithCacheBust(book_id, state, ch)
+    local path = self.cache:book_xhtml_path(book_id)
+    local prev_size = lfs.attributes(path, "size") or 0
+    local html = xhtml_mod.build_xhtml({
+        book_title = state.title,
+        author = state.author,
+        chapter_title = ch.title or (state.chapters and state.chapters[(state.index or 0) + 1]) or "未命名章节",
+        chapter_index = state.index or 0,
+        total_chapters = #(state.chapters or {}),
+        revision = ch.revision or "",
+        text = ch.text or "",
+        stamp = os.time(),
+    })
+    -- Ensure file size differs from prior chapter so CREngine cr3cache never serves a stale DOM.
+    if #html == prev_size then
+        html = html .. " \n"
+    end
+    return html
+end
+
+function HJMY:renderAndOpenChapter(book_id, state, ch, open_mode, target_offset, sync_on_open, open_extras)
+    local xhtml = self:buildChapterXHTMLWithCacheBust(book_id, state, ch)
+    local target_path = self.cache:book_xhtml_path(book_id)
+    open_extras = open_extras or {}
+
+    PENDING_OPEN[book_id] = {
+        mode = open_mode or "offset",
+        offset = tonumber(target_offset) or 0,
+        fraction = tonumber(open_extras.fraction) or 0,
+        sync_on_open = sync_on_open == true,
+        toast_after_open = open_extras.toast_after_open,
+        cleanup_old_book_id = open_extras.cleanup_old_book_id,
+    }
+
+    local is_reloading_same_book = self.ui
+        and self.ui.document
+        and self.ui.reloadDocument
+        and self.cache:book_id_for_path(self.ui.document.file) == book_id
+
+    if is_reloading_same_book then
+        if self.active_session then
+            self.active_session.switching = true
+        end
+        self:cancelTimers()
+        self.prefetch:cancel()
+        self.ui:reloadDocument(function(file)
+            self.cache:write_book_xhtml(book_id, xhtml)
+            self.cache:write_state(book_id, state)
+        end, true)
+    else
+        local ok_write, werr = self.cache:write_book_xhtml(book_id, xhtml)
+        if not ok_write then
+            PENDING_OPEN[book_id] = nil
+            self:showToast("写入临时章节文件失败：" .. tostring(werr), 4)
+            return
+        end
+        self.cache:write_state(book_id, state)
+        if self.ui and self.ui.switchDocument and self.ui.document then
+            self.ui:switchDocument(target_path, true)
+        else
+            local ReaderUI = require("apps/reader/readerui")
+            ReaderUI:showReader(target_path, nil, true)
+        end
+    end
+end
+
+-- MARK: - Reader Lifecycle & Seamless Chapter Switching
+
+function HJMY:onReaderReady()
+    if not self.ui or not self.ui.document or not self.ui.document.file then
+        return
+    end
+    local book_id = self.cache:book_id_for_path(self.ui.document.file)
+    if not book_id then
+        self.active_session = nil
+        return
+    end
+
+    local state = self.cache:read_state(book_id)
+    if not state then
+        return
+    end
+    local idx = math.floor(tonumber(state.index) or 0)
+    local ch = self.cache:read_chapter(book_id, idx)
+    if not ch then
+        return
+    end
+
+    local indexed = xhtml_mod.index_paragraphs(ch.text or "")
+    self.active_session = {
+        book_id = book_id,
+        state = state,
+        chapter = ch,
+        indexed = indexed,
+        switching = false,
+        syncing = false,
+        conflict_open = false,
+        suppress_updates = true,
+    }
+
+    self:installReaderHooks()
+
+    local pending = PENDING_OPEN[book_id]
+    PENDING_OPEN[book_id] = nil
+
+    -- Apply target position on nextTick so it runs after CREngine initial layout & shared `.sdr` last_xpointer restore.
+    UIManager:nextTick(function()
+        local s = self.active_session
+        if not s or s.book_id ~= book_id then
+            return
+        end
+        if pending then
+            self:applyPendingPosition(pending)
+        end
+        local current_offset = self:readCurrentUTF16Offset()
+        -- Preserve target offset if page jump was just dispatched and CREngine has not settled yet.
+        if pending and pending.mode == "offset" and current_offset == 0 then
+            local fallback_offset = math.floor(tonumber(pending.offset) or 0)
+            if fallback_offset <= 0 and (tonumber(pending.fraction) or 0) > 0 then
+                fallback_offset = xhtml_mod.fraction_to_utf16(s.indexed, s.chapter.text or "", pending.fraction)
+            end
+            if fallback_offset > 0 then
+                current_offset = fallback_offset
+            end
+        end
+        s.state.offset = current_offset
+        self.cache:write_state(book_id, s.state)
+
+        -- Release suppress_updates on the next tick so asynchronous PosUpdate from GotoXPointer
+        -- does not masquerade as a user page turn and push page-top offset back to the phone.
+        UIManager:nextTick(function()
+            if self.active_session == s then
+                s.suppress_updates = false
+            end
+        end)
+
+        if pending and type(pending.cleanup_old_book_id) == "string" and pending.cleanup_old_book_id ~= "" and pending.cleanup_old_book_id ~= book_id then
+            self.cache:remove_book_cache(pending.cleanup_old_book_id, true)
+        end
+
+        if pending and type(pending.toast_after_open) == "string" and pending.toast_after_open ~= "" then
+            self:showToast(pending.toast_after_open, 3)
+        end
+
+        if pending and pending.sync_on_open and self:isAutoSyncEnabled() then
+            s.state.pending_sync = true
+            self:scheduleDebouncedSync(0.6)
+        elseif not pending and self:isAutoSyncEnabled() then
+            -- Re-opened from KOReader History/Home screen: check phone for newer progress.
+            self:scheduleRemoteProgressCheck()
+        end
+        self:schedulePrefetch()
+    end)
+end
+
+function HJMY:applyPendingPosition(pending)
+    local s = self.active_session
+    if not s or not self.ui or not self.ui.document then
+        return
+    end
+    local doc = self.ui.document
+    local mode = pending.mode or "start"
+    local total_pages = (doc.getPageCount and doc:getPageCount()) or 1
+
+    if mode == "start" then
+        self.ui:handleEvent(Event:new("GotoPage", 1))
+        return
+    end
+
+    if mode == "end" then
+        self.ui:handleEvent(Event:new("GotoPage", math.max(1, total_pages)))
+        return
+    end
+
+    local offset = math.floor(tonumber(pending.offset) or 0)
+    local pending_fraction = math.max(0, math.min(1, tonumber(pending.fraction) or 0))
+    if offset <= 0 and pending_fraction > 0 then
+        offset = xhtml_mod.fraction_to_utf16(s.indexed, s.chapter.text or "", pending_fraction)
+    end
+    if offset <= 0 then
+        self.ui:handleEvent(Event:new("GotoPage", 1))
+        return
+    end
+
+    local loc = xhtml_mod.locate_utf16(s.indexed, offset)
+    local target_fraction = loc.fraction > 0 and loc.fraction or pending_fraction
+    local sample_xp = (self.ui.rolling and self.ui.rolling.current_xp)
+        or (doc.getXPointer and doc:getXPointer())
+        or "/html/body"
+
+    local candidate_xps = {
+        xhtml_mod.build_target_xpointer(sample_xp, loc.paragraph_index, loc.cp_offset, true),
+        xhtml_mod.build_target_xpointer(sample_xp, loc.paragraph_index, loc.cp_offset, false),
+        xhtml_mod.build_target_xpointer(sample_xp, loc.paragraph_index, 0, false),
+    }
+
+    local expects_past_first_page = total_pages > 1 and target_fraction >= (1 / total_pages) * 0.85
+    local jumped = false
+    for _, xp in ipairs(candidate_xps) do
+        local resolved_page = nil
+        if doc.getPageFromXPointer then
+            local ok_p, p = pcall(doc.getPageFromXPointer, doc, xp)
+            if ok_p and type(p) == "number" and p >= 1 then
+                resolved_page = p
+            end
+        end
+        -- CREngine often returns page 1 when an XPointer misses; reject false-positive page 1 for mid/late chapter offsets.
+        if resolved_page and (not expects_past_first_page or resolved_page > 1) then
+            self.ui:handleEvent(Event:new("GotoXPointer", xp))
+            local actual_page = (doc.getCurrentPage and doc:getCurrentPage()) or resolved_page
+            if not expects_past_first_page or actual_page > 1 then
+                jumped = true
+                break
+            end
+            if resolved_page > 1 then
+                self.ui:handleEvent(Event:new("GotoPage", resolved_page))
+                jumped = true
+                break
+            end
+        end
+    end
+
+    if not jumped then
+        self.ui:handleEvent(Event:new("GotoPercent", target_fraction * 100))
+        local actual_page = (doc.getCurrentPage and doc:getCurrentPage()) or 1
+        if expects_past_first_page and actual_page <= 1 then
+            local approx_page = math.max(2, math.min(total_pages, math.floor(target_fraction * total_pages) + 1))
+            self.ui:handleEvent(Event:new("GotoPage", approx_page))
+        end
+    end
+
+    if UIManager.setDirty then
+        pcall(UIManager.setDirty, UIManager, self.ui, "partial")
+    end
+end
+
+function HJMY:installReaderHooks()
+    if self.hooks_installed or not self.ui then
+        return
+    end
+    self.hooks_installed = true
+
+    local plugin = self
+
+    -- Hook ReaderRolling:onGotoViewRel on this ReaderUI instance only.
+    if self.ui.rolling and type(self.ui.rolling.onGotoViewRel) == "function" then
+        self.orig_rolling_goto_rel = self.ui.rolling.onGotoViewRel
+        self.ui.rolling.onGotoViewRel = function(rolling, diff, ...)
+            if plugin:interceptBoundaryTurn(diff) then
+                return true
+            end
+            return plugin.orig_rolling_goto_rel(rolling, diff, ...)
+        end
+    end
+
+    if self.ui.paging and type(self.ui.paging.onGotoViewRel) == "function" then
+        self.orig_paging_goto_rel = self.ui.paging.onGotoViewRel
+        self.ui.paging.onGotoViewRel = function(paging, diff, ...)
+            if plugin:interceptBoundaryTurn(diff) then
+                return true
+            end
+            return plugin.orig_paging_goto_rel(paging, diff, ...)
+        end
+    end
+
+    -- Hook EndOfBook on this ReaderUI instance only so chapter transitions never pop the finish dialog.
+    if type(self.ui.onEndOfBook) == "function" then
+        self.orig_ui_end_of_book = self.ui.onEndOfBook
+        self.ui.onEndOfBook = function(ui_inst, ...)
+            local s = plugin.active_session
+            if s and not s.switching then
+                local total = #(s.state.chapters or {})
+                if (s.state.index or 0) + 1 < total then
+                    plugin:switchChapterRelative(1)
+                    return true
+                end
+            end
+            return plugin.orig_ui_end_of_book(ui_inst, ...)
+        end
+    end
+end
+
+function HJMY:uninstallReaderHooks()
+    if not self.hooks_installed or not self.ui then
+        return
+    end
+    if self.ui.rolling and self.orig_rolling_goto_rel then
+        self.ui.rolling.onGotoViewRel = self.orig_rolling_goto_rel
+        self.orig_rolling_goto_rel = nil
+    end
+    if self.ui.paging and self.orig_paging_goto_rel then
+        self.ui.paging.onGotoViewRel = self.orig_paging_goto_rel
+        self.orig_paging_goto_rel = nil
+    end
+    if self.orig_ui_end_of_book then
+        self.ui.onEndOfBook = self.orig_ui_end_of_book
+        self.orig_ui_end_of_book = nil
+    end
+    self.hooks_installed = false
+end
+
+function HJMY:interceptBoundaryTurn(diff)
+    local s = self.active_session
+    if not s or not self.ui or not self.ui.document then
+        return false
+    end
+    local delta = tonumber(diff) or 0
+    if delta == 0 then
+        return false
+    end
+    if s.switching then
+        return true
+    end
+
+    local doc = self.ui.document
+    local current_page = (doc.getCurrentPage and doc:getCurrentPage()) or 1
+    local page_count = (doc.getPageCount and doc:getPageCount()) or 1
+
+    if delta > 0 and current_page >= page_count then
+        local total = #(s.state.chapters or {})
+        if (s.state.index or 0) + 1 < total then
+            self:switchChapterRelative(1)
+            return true
+        end
+        -- Final chapter of the whole book: flush final progress in background and let KOReader handle EndOfBook.
+        self:flushProgressSync(true)
+        return false
+    end
+
+    if delta < 0 and current_page <= 1 then
+        if (s.state.index or 0) > 0 then
+            self:switchChapterRelative(-1)
+            return true
+        end
+        self:showToast(_("已经是第一章。"), 1.5)
+        return true
+    end
+
+    return false
+end
+
+function HJMY:switchChapterRelative(delta)
+    local s = self.active_session
+    if not s or s.switching then
+        return
+    end
+    local chapters = s.state.chapters or {}
+    local target = (s.state.index or 0) + delta
+    if target < 0 then
+        self:showToast(_("已经是第一章。"), 1.5)
+        return
+    end
+    if target >= #chapters then
+        self:showToast(_("已经是最后一章。"), 1.5)
+        return
+    end
+
+    s.switching = true
+    local open_mode = (delta < 0) and "end" or "start"
+    local ok = self:fetchAndOpenChapter(s.book_id, s.state, target, open_mode, 0, true)
+    if not ok and self.active_session == s then
+        s.switching = false
+    end
+end
+
+function HJMY:showCatalogMenu(filter_query)
+    local s = self.active_session
+    if not s then
+        return
+    end
+    local chapters = s.state.chapters or {}
+    local total_count = #chapters
+    local current_idx = s.state.index or 0
+    local has_filter = type(filter_query) == "string" and filter_query ~= ""
+    local normalized_filter = has_filter and filter_query:lower():gsub("%s+", "") or nil
+
+    local items = {}
+    local menu
+
+    if total_count > 1 then
+        items[#items + 1] = {
+            text = string.format("输入章号跳转（1 – %d）…", total_count),
+            mandatory = string.format("当前 %d", current_idx + 1),
+            action = "jump",
+        }
+    end
+    items[#items + 1] = {
+        text = has_filter and ("章节筛选：" .. filter_query .. "（点此修改或清空）") or _("搜索章节标题…"),
+        action = "filter",
+    }
+
+    local header_rows = #items
+    local matched_count = 0
+    for i, title in ipairs(chapters) do
+        local idx0 = i - 1
+        local match_ok = true
+        if normalized_filter then
+            local norm_title = tostring(title or ""):lower():gsub("%s+", "")
+            match_ok = (norm_title:find(normalized_filter, 1, true) ~= nil) or (tostring(i) == normalized_filter)
+        end
+        if match_ok then
+            matched_count = matched_count + 1
+            local cached_mark = self.cache:has_chapter(s.book_id, idx0) and "已缓" or ""
+            local cur_mark = (idx0 == current_idx) and "▶ " or ""
+            items[#items + 1] = {
+                text = string.format("%s%d. %s", cur_mark, i, title),
+                mandatory = cached_mark,
+                chapter_index = idx0,
+            }
+        end
+    end
+
+    if matched_count == 0 then
+        items[#items + 1] = {
+            text = _("未找到匹配的章节"),
+            enabled = false,
+        }
+    end
+
+    local title_str = has_filter
+        and string.format("%s · 筛选 %d/%d 章", s.state.title or "红笺书籍", matched_count, total_count)
+        or string.format("%s · 目录（共 %d 章）", s.state.title or "红笺书籍", total_count)
+
+    menu = Menu:new{
+        title = title_str,
+        item_table = items,
+        is_borderless = true,
+        is_popout = false,
+        onMenuChoice = function(_, item)
+            if not item then return end
+            if item.action == "jump" then
+                self:promptCatalogJumpDialog(menu, s, total_count, header_rows, has_filter)
+                return
+            elseif item.action == "filter" then
+                self:promptCatalogFilterDialog(menu, filter_query)
+                return
+            end
+            UIManager:close(menu)
+            if item.chapter_index ~= nil and self.active_session == s then
+                if item.chapter_index == s.state.index then
+                    return
+                end
+                s.switching = true
+                local ok = self:fetchAndOpenChapter(s.book_id, s.state, item.chapter_index, "start", 0, true)
+                if not ok and self.active_session == s then
+                    s.switching = false
+                end
+            end
+        end,
+        close_callback = function()
+            UIManager:close(menu)
+        end,
+    }
+    -- Open directly on the page containing the current chapter when unfiltered.
+    if not has_filter and menu.perpage and menu.perpage > 0 then
+        local target_row = header_rows + current_idx + 1
+        local target_page = math.floor((target_row - 1) / menu.perpage) + 1
+        if menu.onGotoPage then
+            pcall(menu.onGotoPage, menu, target_page)
+        end
+    end
+    UIManager:show(menu)
+end
+
+function HJMY:promptCatalogJumpDialog(catalog_menu, session_ref, total_count, header_rows, has_filter)
+    local d
+    d = InputDialog:new{
+        title = string.format("跳转到指定章节（1 – %d）", total_count),
+        input = tostring((session_ref.state.index or 0) + 1),
+        input_type = "number",
+        buttons = {
+            {
+                {
+                    text = _("取消"),
+                    id = "close",
+                    callback = function()
+                        UIManager:close(d)
+                    end,
+                },
+                {
+                    text = _("定位目录页"),
+                    callback = function()
+                        local n = math.floor(tonumber(d:getInputText()) or 0)
+                        if n < 1 or n > total_count then
+                            self:showToast(string.format("请输入 1 到 %d 之间的章号。", total_count), 2.5)
+                            return
+                        end
+                        UIManager:close(d)
+                        if has_filter then
+                            UIManager:close(catalog_menu)
+                            self:showCatalogMenu(nil)
+                            return
+                        end
+                        if catalog_menu.perpage and catalog_menu.perpage > 0 and catalog_menu.onGotoPage then
+                            local target_row = header_rows + n
+                            local target_page = math.floor((target_row - 1) / catalog_menu.perpage) + 1
+                            pcall(catalog_menu.onGotoPage, catalog_menu, target_page)
+                        end
+                    end,
+                },
+                {
+                    text = _("直接打开"),
+                    is_enter_default = true,
+                    callback = function()
+                        local n = math.floor(tonumber(d:getInputText()) or 0)
+                        if n < 1 or n > total_count then
+                            self:showToast(string.format("请输入 1 到 %d 之间的章号。", total_count), 2.5)
+                            return
+                        end
+                        UIManager:close(d)
+                        UIManager:close(catalog_menu)
+                        if self.active_session == session_ref then
+                            local idx0 = n - 1
+                            if idx0 == session_ref.state.index then
+                                return
+                            end
+                            session_ref.switching = true
+                            local ok = self:fetchAndOpenChapter(session_ref.book_id, session_ref.state, idx0, "start", 0, true)
+                            if not ok and self.active_session == session_ref then
+                                session_ref.switching = false
+                            end
+                        end
+                    end,
+                },
+            },
+        },
+    }
+    UIManager:show(d)
+    d:onShowKeyboard()
+end
+
+function HJMY:promptCatalogFilterDialog(catalog_menu, current_query)
+    local d
+    d = InputDialog:new{
+        title = _("搜索章节标题"),
+        input = current_query or "",
+        buttons = {
+            {
+                {
+                    text = _("清空"),
+                    callback = function()
+                        UIManager:close(d)
+                        UIManager:close(catalog_menu)
+                        self:showCatalogMenu(nil)
+                    end,
+                },
+                {
+                    text = _("筛选"),
+                    is_enter_default = true,
+                    callback = function()
+                        local q = (d:getInputText() or ""):gsub("^%s+", ""):gsub("%s+$", "")
+                        UIManager:close(d)
+                        UIManager:close(catalog_menu)
+                        self:showCatalogMenu(q ~= "" and q or nil)
+                    end,
+                },
+            },
+        },
+    }
+    UIManager:show(d)
+    d:onShowKeyboard()
+end
+
+function HJMY:refreshActiveCatalog()
+    local s = self.active_session
+    if not s then
+        return
+    end
+    NetworkMgr:runWhenOnline(function()
+        self:openBookFromRemote({
+            id = s.book_id,
+            title = s.state.title,
+            author = s.state.author,
+            kind = s.state.kind,
+        }, true)
+    end)
+end
+
+-- MARK: - Sliding-Window Background Prefetch
+
+function HJMY:schedulePrefetch()
+    local s = self.active_session
+    if not s then
+        return
+    end
+    local base_url = self:getServerURL()
+    if not base_url then
+        return
+    end
+    if self.prefetch_timer then
+        UIManager:unschedule(self.prefetch_timer)
+        self.prefetch_timer = nil
+    end
+
+    local book_id = s.book_id
+    local cur_index = s.state.index or 0
+    local total = #(s.state.chapters or {})
+    local prefetch_count = self:getPrefetchCount()
+
+    self.prefetch_timer = function()
+        self.prefetch_timer = nil
+        if not self.active_session or self.active_session.book_id ~= book_id then
+            return
+        end
+        if NetworkMgr.isConnected and not NetworkMgr:isConnected() then
+            return
+        end
+        self.cache:prune_window(book_id, cur_index, prefetch_count, cache_mod.DEFAULT_WINDOW_BEFORE)
+        self.prefetch:start({
+            cache = self.cache,
+            book_id = book_id,
+            current_index = cur_index,
+            total_chapters = total,
+            count = prefetch_count,
+            base_url = base_url,
+            user_agent = self.user_agent,
+        })
+    end
+    UIManager:scheduleIn(0.45, self.prefetch_timer)
+end
+
+-- MARK: - Bidirectional Reading Progress Sync
+
+function HJMY:readCurrentUTF16Offset(hint_page)
+    local s = self.active_session
+    if not s or not self.ui or not self.ui.document then
+        return 0
+    end
+    local doc = self.ui.document
+    local xp = (doc.getXPointer and doc:getXPointer())
+        or (self.ui.rolling and self.ui.rolling.current_xp)
+        or nil
+    local page = tonumber(hint_page) or (doc.getCurrentPage and doc:getCurrentPage()) or 1
+    local count = (doc.getPageCount and doc:getPageCount()) or 1
+    return xhtml_mod.xpointer_to_utf16(s.indexed, xp, page, count, s.chapter.text or "")
+end
+
+function HJMY:recordPositionChange(hint_page)
+    local s = self.active_session
+    if not s or s.suppress_updates or s.switching then
+        return
+    end
+    local offset = self:readCurrentUTF16Offset(hint_page)
+    if offset == s.state.offset and not s.state.pending_sync then
+        return
+    end
+    s.state.offset = offset
+    s.state.pending_sync = true
+    s.state.updated_at = os.time()
+    self.cache:write_state(s.book_id, s.state)
+
+    if self:isAutoSyncEnabled() then
+        self:scheduleDebouncedSync(2.5)
+    end
+end
+
+function HJMY:onPageUpdate(pageno)
+    self:recordPositionChange(pageno)
+end
+
+function HJMY:onPosUpdate(_, pageno)
+    self:recordPositionChange(pageno)
+end
+
+function HJMY:onSuspend()
+    self.prefetch:cancel()
+    if self.active_session and self:isAutoSyncEnabled() then
+        self:recordPositionChange()
+        self:flushProgressSyncFastOnExit()
+    end
+end
+
+function HJMY:onCloseDocument()
+    self:cancelTimers()
+    self.prefetch:cancel()
+    local s = self.active_session
+    if s and not s.switching and self:isAutoSyncEnabled() then
+        self:recordPositionChange()
+        self:flushProgressSyncFastOnExit()
+    end
+    self:uninstallReaderHooks()
+    self.active_session = nil
+end
+
+function HJMY:cancelTimers()
+    if self.sync_timer then
+        UIManager:unschedule(self.sync_timer)
+        self.sync_timer = nil
+    end
+    if self.prefetch_timer then
+        UIManager:unschedule(self.prefetch_timer)
+        self.prefetch_timer = nil
+    end
+    if self.remote_check_timer then
+        UIManager:unschedule(self.remote_check_timer)
+        self.remote_check_timer = nil
+    end
+end
+
+function HJMY:scheduleDebouncedSync(delay_sec)
+    if self.sync_timer then
+        UIManager:unschedule(self.sync_timer)
+        self.sync_timer = nil
+    end
+    self.sync_timer = function()
+        self.sync_timer = nil
+        self:flushProgressSync(true)
+    end
+    UIManager:scheduleIn(delay_sec or 2.5, self.sync_timer)
+end
+
+function HJMY:scheduleRemoteProgressCheck()
+    local s = self.active_session
+    if not s then
+        return
+    end
+    local base_url = self:getServerURL()
+    if not base_url then
+        return
+    end
+    local book_id = s.book_id
+    self.remote_check_timer = function()
+        self.remote_check_timer = nil
+        if not self.active_session or self.active_session.book_id ~= book_id then
+            return
+        end
+        if NetworkMgr.isConnected and not NetworkMgr:isConnected() then
+            return
+        end
+        local cat, err = api.fetch_catalog(base_url, book_id, false, self:apiOpts(6))
+        if err or not cat then
+            return
+        end
+        local remote_rev = tostring(cat.progressRevision or "")
+        local resume = cat.resume or {}
+        local remote_index = math.floor(tonumber(resume.index) or 0)
+        local remote_offset = math.floor(tonumber(resume.offset) or 0)
+        if remote_rev ~= "" and remote_rev ~= s.state.base_revision
+            and (remote_index ~= s.state.index or math.abs(remote_offset - (s.state.offset or 0)) > 80) then
+            self:promptConflictDialog(cat, false)
+        end
+    end
+    UIManager:scheduleIn(0.8, self.remote_check_timer)
+end
+
+function HJMY:syncProgressManual()
+    local s = self.active_session
+    if not s then
+        return
+    end
+    NetworkMgr:runWhenOnline(function()
+        self.prefetch:cancel_sync()
+        self:resetSyncBackoff()
+        self:recordPositionChange()
+        s.state.pending_sync = true
+        self:flushProgressSync(false)
+    end)
+end
+
+-- Fast best-effort flush used only during suspend/close when UIManager timers stop running.
+-- Skips immediately if phone is already known unreachable (in backoff) so closing/sleeping never hangs.
+function HJMY:flushProgressSyncFastOnExit()
+    local s = self.active_session
+    if not s or s.syncing or not s.state.pending_sync or not s.state.writable then
+        return
+    end
+    if os.time() < (self.sync_backoff_until or 0) then
+        return
+    end
+    local base_url = self:getServerURL()
+    if not base_url then
+        return
+    end
+    if NetworkMgr.isConnected and not NetworkMgr:isConnected() then
+        return
+    end
+    local res, err = api.save_progress(base_url, {
+        book_id = s.book_id,
+        index = s.state.index or 0,
+        offset = math.max(0, math.floor(tonumber(s.state.offset) or 0)),
+        content_revision = tostring(s.state.content_revision or s.chapter.revision or ""),
+        base_revision = tostring(s.state.base_revision or ""),
+    }, self:apiOpts(1.5))
+    if not err and res and res.ok then
+        self:resetSyncBackoff()
+        s.state.base_revision = tostring(res.revision or s.state.base_revision or "")
+        s.state.pending_sync = false
+        self.cache:write_state(s.book_id, s.state)
+    elseif err and err.network then
+        self.sync_fail_count = (self.sync_fail_count or 0) + 1
+        self.sync_backoff_until = os.time() + math.min(60, 15 * self.sync_fail_count)
+    end
+end
+
+function HJMY:flushProgressSync(silent)
+    local s = self.active_session
+    if not s or s.syncing or not s.state.pending_sync then
+        if not silent and s then
+            self:showToast(_("阅读进度已是最新，已与手机同步。"), 2)
+        end
+        return
+    end
+    if not s.state.writable then
+        return
+    end
+    local base_url = self:getServerURL()
+    if not base_url then
+        return
+    end
+    if silent then
+        if NetworkMgr.isConnected and not NetworkMgr:isConnected() then
+            return
+        end
+        if os.time() < (self.sync_backoff_until or 0) then
+            return
+        end
+        if self.prefetch:is_sync_running() then
+            return
+        end
+    end
+
+    local book_id = s.book_id
+    local target_index = s.state.index or 0
+    local target_offset = math.max(0, math.floor(tonumber(s.state.offset) or 0))
+    local content_rev = tostring(s.state.content_revision or s.chapter.revision or "")
+    local base_rev = tostring(s.state.base_revision or "")
+    local params = {
+        book_id = book_id,
+        index = target_index,
+        offset = target_offset,
+        content_revision = content_rev,
+        base_revision = base_rev,
+    }
+
+    -- Silent auto-sync runs in a background subprocess so page turning never blocks the UI thread.
+    if silent and self.prefetch:has_subprocess() then
+        local started = self.prefetch:sync_progress_async({
+            cache = self.cache,
+            book_id = book_id,
+            base_url = base_url,
+            params = params,
+            timeout = 4,
+            user_agent = self.user_agent,
+        }, function(result)
+            local cur = self.active_session
+            if not cur or cur.book_id ~= book_id then
+                return
+            end
+            if result and result.ok then
+                self:resetSyncBackoff()
+                cur.state.base_revision = tostring(result.revision or base_rev)
+                if cur.state.index == target_index and cur.state.offset == target_offset then
+                    cur.state.pending_sync = false
+                else
+                    self:scheduleDebouncedSync(2.0)
+                end
+                self.cache:write_state(cur.book_id, cur.state)
+                return
+            end
+            if result and (result.status == 401 or result.status == 409) then
+                self:resetSyncBackoff()
+                self:handleSyncConflictOrExpired(result.status, true)
+                return
+            end
+            if not result or result.network then
+                self.sync_fail_count = (self.sync_fail_count or 0) + 1
+                self.sync_backoff_until = os.time() + math.min(60, 15 * self.sync_fail_count)
+            end
+        end)
+        if started then
+            return
+        end
+    end
+
+    s.syncing = true
+    local res, err
+    if silent then
+        res, err = api.save_progress(base_url, params, self:apiOpts(2.5))
+    else
+        res, err = self:withLoadingNotice(_("正在同步阅读进度…"), function()
+            return api.save_progress(base_url, params, self:apiOpts(12))
+        end)
+    end
+    s.syncing = false
+
+    if not err and res and res.ok then
+        self:resetSyncBackoff()
+        s.state.base_revision = tostring(res.revision or base_rev)
+        if s.state.index == target_index and s.state.offset == target_offset then
+            s.state.pending_sync = false
+        end
+        self.cache:write_state(s.book_id, s.state)
+        if not silent then
+            self:showToast(_("阅读进度已同步到红笺墨语。"), 2)
+        end
+        return
+    end
+
+    if not err then
+        return
+    end
+
+    if err.network and silent then
+        self.sync_fail_count = (self.sync_fail_count or 0) + 1
+        self.sync_backoff_until = os.time() + math.min(60, 15 * self.sync_fail_count)
+        return
+    end
+
+    -- Handle 401 (server restarted session) or 409 (phone moved to a newer position).
+    if err.status == 401 or err.status == 409 then
+        self:handleSyncConflictOrExpired(err.status, silent)
+        return
+    end
+
+    logger.dbg("hjmy sync error:", err.status, err.message)
+    if not silent then
+        self:showToast(err.message, 4)
+    end
+end
+
+function HJMY:handleSyncConflictOrExpired(status, silent)
+    local s = self.active_session
+    if not s or s.conflict_open then
+        return
+    end
+    local base_url = self:getServerURL()
+    if not base_url then
+        return
+    end
+
+    local cat, cat_err = api.fetch_catalog(base_url, s.book_id, false, self:apiOpts(10))
+    if cat_err or not cat then
+        if not silent and cat_err then
+            self:showToast(cat_err.message, 4)
+        end
+        return
+    end
+
+    local remote_rev = tostring(cat.progressRevision or "")
+    local resume = cat.resume or {}
+    local remote_index = math.floor(tonumber(resume.index) or 0)
+    local remote_offset = math.floor(tonumber(resume.offset) or 0)
+
+    -- If server restarted (401) and phone progress did not diverge, silently rebind and retry once.
+    if status == 401 and (remote_rev == s.state.base_revision
+        or (remote_index == s.state.index and math.abs(remote_offset - (s.state.offset or 0)) <= 40)) then
+        local fresh_ch = api.fetch_chapter(base_url, s.book_id, s.state.index or 0, self:apiOpts(10))
+        if fresh_ch and fresh_ch.revision then
+            s.state.content_revision = tostring(fresh_ch.revision)
+            s.chapter.revision = s.state.content_revision
+            self.cache:write_chapter(s.book_id, s.state.index or 0, fresh_ch)
+        end
+        s.state.base_revision = remote_rev
+        self.cache:write_state(s.book_id, s.state)
+        local retry_res, retry_err = api.save_progress(base_url, {
+            book_id = s.book_id,
+            index = s.state.index or 0,
+            offset = s.state.offset or 0,
+            content_revision = s.state.content_revision or "",
+            base_revision = s.state.base_revision or "",
+        }, self:apiOpts(8))
+        if not retry_err and retry_res and retry_res.ok then
+            s.state.base_revision = tostring(retry_res.revision or s.state.base_revision)
+            s.state.pending_sync = false
+            self.cache:write_state(s.book_id, s.state)
+            if not silent then
+                self:showToast(_("已重新连接并同步进度到手机。"), 2)
+            end
+            return
+        end
+    end
+
+    self:promptConflictDialog(cat, true)
+end
+
+function HJMY:promptConflictDialog(cat, allow_force_push)
+    local s = self.active_session
+    if not s or s.conflict_open then
+        return
+    end
+    s.conflict_open = true
+
+    local chapters = cat.chapters or s.state.chapters or {}
+    local resume = cat.resume or {}
+    local remote_index = math.max(0, math.min(math.max(0, #chapters - 1), math.floor(tonumber(resume.index) or 0)))
+    local remote_offset = math.max(0, math.floor(tonumber(resume.offset) or 0))
+    local remote_rev = tostring(cat.progressRevision or "")
+    local remote_title = chapters[remote_index + 1] or ("第 " .. tostring(remote_index + 1) .. " 章")
+
+    local local_index = s.state.index or 0
+    local local_title = chapters[local_index + 1] or ("第 " .. tostring(local_index + 1) .. " 章")
+
+    UIManager:show(ConfirmBox:new{
+        text = string.format(
+            "手机端阅读进度已变化：\n• 手机当前：%s\n• 本机当前：%s\n\n选择「拉取手机进度」立即同步跳转，或「以本机为准」覆盖手机位置。",
+            remote_title,
+            local_title
+        ),
+        ok_text = _("拉取手机进度"),
+        cancel_text = allow_force_push and _("以本机为准") or _("留在当前页"),
+        dismiss_callback = function()
+            s.conflict_open = false
+        end,
+        ok_callback = function()
+            s.conflict_open = false
+            s.state.chapters = chapters
+            s.state.base_revision = remote_rev
+            s.state.pending_sync = false
+            s.switching = true
+            local remote_fraction = math.max(0, math.min(1, tonumber(resume.fraction) or 0))
+            local ok = self:fetchAndOpenChapter(s.book_id, s.state, remote_index, "offset", remote_offset, false, {
+                fraction = remote_fraction,
+            })
+            if not ok and self.active_session == s then
+                s.switching = false
+            end
+        end,
+        cancel_callback = function()
+            s.conflict_open = false
+            if not allow_force_push then
+                return
+            end
+            local base_url = self:getServerURL()
+            if not base_url then return end
+            -- Re-fetch current chapter revision in case content filter/revision changed, then push with fresh baseRevision.
+            local fresh_ch = api.fetch_chapter(base_url, s.book_id, local_index, self:apiOpts(12))
+            if fresh_ch and fresh_ch.revision then
+                s.state.content_revision = tostring(fresh_ch.revision)
+                s.chapter.revision = s.state.content_revision
+                self.cache:write_chapter(s.book_id, local_index, fresh_ch)
+            end
+            s.state.base_revision = remote_rev
+            local res, push_err = api.save_progress(base_url, {
+                book_id = s.book_id,
+                index = local_index,
+                offset = s.state.offset or 0,
+                content_revision = s.state.content_revision or "",
+                base_revision = remote_rev,
+            }, self:apiOpts(12))
+            if not push_err and res and res.ok then
+                self:resetSyncBackoff()
+                s.state.base_revision = tostring(res.revision or remote_rev)
+                s.state.pending_sync = false
+                self.cache:write_state(s.book_id, s.state)
+                self:showToast(_("已将本机阅读进度覆盖同步到手机。"), 2.5)
+            elseif push_err then
+                self:showToast(push_err.message, 4)
+            end
+        end,
+    })
+end
+
+-- MARK: - One-Click OTA Plugin Self-Update from Phone
+
+function HJMY:checkAndUpdatePlugin()
+    if not PLUGIN_DIR then
+        self:showToast(_("无法定位当前插件安装目录，请手动解压覆盖更新。"), 4)
+        return
+    end
+    local base_url = self:getServerURL()
+    if not base_url then
+        self:promptServerURL(function()
+            self:checkAndUpdatePlugin()
+        end)
+        return
+    end
+
+    NetworkMgr:runWhenOnline(function()
+        self:resetSyncBackoff()
+        local bundle, err = self:withLoadingNotice(_("正在从红笺墨语获取最新插件…"), function()
+            return api.fetch_plugin_bundle(base_url, self:apiOpts(15))
+        end)
+        if err or not bundle then
+            self:showToast((err and err.message) or _("获取插件更新失败。"), 4)
+            return
+        end
+
+        local remote_ver = tostring(bundle.version or "")
+        local files = bundle.files
+        if type(files) ~= "table" or #files == 0 then
+            self:showToast(_("手机端返回的插件文件清单为空。"), 4)
+            return
+        end
+
+        for _, entry in ipairs(files) do
+            local name = type(entry) == "table" and entry.name or nil
+            local content = type(entry) == "table" and entry.content or nil
+            if type(name) ~= "string" or not name:match("^[%w_]+%.lua$") or type(content) ~= "string" or content == "" then
+                self:showToast(_("插件更新包校验失败，已取消写入。"), 4)
+                return
+            end
+        end
+
+        local function perform_write()
+            for _, entry in ipairs(files) do
+                local dst = PLUGIN_DIR .. "/" .. entry.name
+                local ok, werr = cache_mod.write_file_atomic(dst, entry.content)
+                if not ok then
+                    self:showToast("写入插件文件失败：" .. tostring(werr), 4)
+                    return
+                end
+            end
+            if remote_ver ~= "" then
+                self.remote_plugin_version = remote_ver
+            end
+            UIManager:show(ConfirmBox:new{
+                text = string.format("红笺墨语插件已更新至 v%s。\n重启 KOReader 后生效，是否立即重启？", remote_ver ~= "" and remote_ver or self.plugin_version),
+                ok_text = _("立即重启"),
+                cancel_text = _("稍后重启"),
+                ok_callback = function()
+                    if UIManager.restartKOReader then
+                        UIManager:restartKOReader()
+                    else
+                        self:showToast(_("请手动退出并重新打开 KOReader。"), 4)
+                    end
+                end,
+            })
+        end
+
+        if remote_ver ~= "" and remote_ver == self.plugin_version then
+            UIManager:show(ConfirmBox:new{
+                text = string.format("当前插件已是最新版本（v%s）。是否仍重新覆盖安装？", self.plugin_version),
+                ok_text = _("重新覆盖"),
+                cancel_text = _("不用了"),
+                ok_callback = perform_write,
+            })
+        else
+            perform_write()
+        end
+    end)
+end
+
+return HJMY

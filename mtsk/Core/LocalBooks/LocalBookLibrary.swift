@@ -1144,6 +1144,19 @@ final class LocalBookLibrary: ObservableObject {
                 source: readingUpdateSource
             )
             books = result.books
+            BookshelfChangeEvent.post(.progressUpdated(bookID: saved.id))
+            if comicPageOffset == nil {
+                let chapterTitle = saved.chapters.indices.contains(chapter) ? saved.chapters[chapter].title : ""
+                LANExternalProgressSyncEvent.post(
+                    LANExternalProgressSyncEvent(
+                        bookID: saved.id,
+                        isLocal: true,
+                        chapterIndex: chapter,
+                        chapterTitle: chapterTitle,
+                        textOffset: max(0, textOffset ?? 0)
+                    )
+                )
+            }
         }
         return saved
     }

@@ -118,7 +118,9 @@ final class DependencyContainer: ObservableObject {
                     sourceRepository: self.sourceRepository,
                     coverStore: self.coverStore,
                     fetchList: self.fetchChapterListUseCase,
-                    fetchContent: self.fetchChapterContentUseCase
+                    fetchContent: self.fetchChapterContentUseCase,
+                    switchSource: self.switchBookSourceUseCase,
+                    commitSourceSwitch: self.commitPreparedSourceSwitchUseCase
                 )
             },
             makeComicReading: { [weak self] online in

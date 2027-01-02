@@ -326,6 +326,7 @@ private struct ReaderScreen: View {
     @State private var sourceSearchLaunchTask: Task<Void, Never>?
     @State private var isPreparingSourceSwitchSearch = false
     @State private var sourceSwitchingSourceID: String?
+    @State private var lanSyncJumpTask: Task<Void, Never>?
     @State private var sourceSwitchCancellationMessage = "已取消换源"
     @State private var sourceToastScope: UUID?
     @State private var sourceToastScopeKey: String?
@@ -1195,6 +1196,8 @@ private struct ReaderScreen: View {
             sourceSearchLaunchTask = nil
             isPreparingSourceSwitchSearch = false
             sourceSwitchingSourceID = nil
+            lanSyncJumpTask?.cancel()
+            lanSyncJumpTask = nil
             speechFollowTask?.cancel()
             speechFollowTask = nil
             speechFollowTargetChapterIndex = nil
@@ -1367,6 +1370,9 @@ private struct ReaderScreen: View {
         .onReceive(NotificationCenter.default.publisher(for: .NSProcessInfoPowerStateDidChange)) { _ in
             guard scenePhase == .active else { return }
             viewModel.handleEnergyPolicyChange()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .lanReadingProgressDidSync)) { notification in
+            handleLANExternalProgressSync(notification)
         }
         .readerOnChange(of: viewModel.content != nil) { hasContent in
             logReaderEvent("contentReady=\(hasContent) length=\(viewModel.content?.cleanContent.count ?? 0)")
@@ -4511,6 +4517,64 @@ private struct ReaderScreen: View {
             guard bookID == viewModel.bookID else { return }
             readAloudResumeProgress = latest
             startReadAloudResume(with: latest)
+        }
+    }
+
+    private func handleLANExternalProgressSync(_ notification: Notification) {
+        guard let event = LANExternalProgressSyncEvent.decode(from: notification),
+              !event.isLocal,
+              event.bookID == viewModel.bookID,
+              !didRequestReaderExit else {
+            return
+        }
+        let targetChapter = viewModel.chapters.indices.contains(event.chapterIndex)
+            ? viewModel.chapters[event.chapterIndex]
+            : nil
+        let isSameChapter = (targetChapter?.id == viewModel.currentChapter.id)
+            || (viewModel.chapterIndex == event.chapterIndex)
+        if isSameChapter, abs(currentPageLocation.textOffset - event.textOffset) <= 16 {
+            return
+        }
+        // 丢弃本机内存尚未落盘的旧章/旧页确认快照，避免中途退出或切后台反写覆盖电纸书新进度。
+        viewModel.cancelPendingDebouncedProgressSave()
+        scrollRuntime.progressCommitGate.resetForChapterSwitch()
+        let summary = event.displayChapterTitle
+        if readerSpeechPosition != nil || viewModel.isSwitchingSource {
+            Task { @MainActor in
+                await showToast("电纸书已同步进度：\(summary)")
+            }
+            return
+        }
+        lanSyncJumpTask?.cancel()
+        let bookID = viewModel.bookID
+        lanSyncJumpTask = Task { @MainActor in
+            defer { lanSyncJumpTask = nil }
+            autoReadSession.pause()
+            slideLoad.pending = nil
+            pendingJumpToLastPage = false
+
+            if !isSameChapter {
+                guard let chapter = targetChapter else {
+                    await showToast("电纸书已同步进度：\(summary)")
+                    return
+                }
+                let opened = await viewModel.jumpToChapter(chapter)
+                guard !Task.isCancelled, !didRequestReaderExit, viewModel.bookID == bookID else { return }
+                guard opened, viewModel.currentChapter.id == chapter.id else {
+                    await showToast("电纸书进度同步跳转失败，请手动切换至\(summary)")
+                    return
+                }
+            }
+            guard !Task.isCancelled, !didRequestReaderExit, viewModel.bookID == bookID,
+                  let content = viewModel.content else { return }
+            if !isDisplayedContentReady(for: content) {
+                await updateReaderDisplayText()
+            }
+            guard !Task.isCancelled, !didRequestReaderExit, viewModel.bookID == bookID else { return }
+            let text = displayedContent(from: content)
+            let clamped = min(max(event.textOffset, 0), max(text.utf16.count - 1, 0))
+            seekVisibleChapter(to: clamped)
+            await showToast("已同步电纸书进度：\(summary)")
         }
     }
 

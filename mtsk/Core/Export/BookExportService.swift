@@ -73,7 +73,7 @@ struct ReaderExportDocument: FileDocument {
     }
 }
 
-struct BookExportChapter: Hashable {
+struct BookExportChapter: Hashable, Sendable {
     let title: String
     let content: String
 }
@@ -178,6 +178,89 @@ enum BookExportService {
         )
     }
 
+    /// 流式生成 EPUB 2.0 至磁盘；0 个有效章节时不创建目标文件并直接返回 0。
+    @discardableResult
+    static func writeStreamingEPUB(
+        to destinationURL: URL,
+        bookTitle: String,
+        author: String?,
+        chapterCount: Int,
+        coverData: Data? = nil,
+        chapterProvider: (Int) async throws -> BookExportChapter?
+    ) async throws -> Int {
+        try Task.checkCancellation()
+        guard chapterCount > 0 else { return 0 }
+
+        let title = cleanTitle(bookTitle, fallback: "未命名书籍")
+        let packageID = UUID().uuidString
+        var writer: StoredZipWriter?
+        var createdDestination = false
+        var cover: (data: Data, mediaType: String, fileExtension: String)?
+        var chapterTitles: [String] = []
+
+        do {
+            for index in 0..<chapterCount {
+                try Task.checkCancellation()
+                guard let chapter = try await chapterProvider(index) else { continue }
+                try Task.checkCancellation()
+
+                let chapterTitle = cleanTitle(chapter.title, fallback: "未命名章节")
+                let chapterNumber = chapterTitles.count + 1
+                if writer == nil {
+                    cover = normalizedCover(coverData)
+                    let parentDirectory = destinationURL.deletingLastPathComponent()
+                    try FileManager.default.createDirectory(at: parentDirectory, withIntermediateDirectories: true)
+                    try? FileManager.default.removeItem(at: destinationURL)
+                    createdDestination = true
+                    writer = try StoredZipWriter(url: destinationURL)
+                    try writer?.add(name: "mimetype", data: Data("application/epub+zip".utf8))
+                    try writer?.add(name: "META-INF/container.xml", data: Data(makeEPUBContainerXML().utf8))
+                    if let cover {
+                        try writer?.add(name: "OEBPS/cover.\(cover.fileExtension)", data: cover.data)
+                    }
+                }
+
+                try autoreleasepool {
+                    let xhtml = makeEPUBChapterXHTML(title: chapterTitle, content: chapter.content)
+                    try writer?.add(name: "OEBPS/chapter\(chapterNumber).xhtml", data: Data(xhtml.utf8))
+                }
+                chapterTitles.append(chapterTitle)
+            }
+
+            guard !chapterTitles.isEmpty, writer != nil else {
+                writer = nil
+                if createdDestination {
+                    try? FileManager.default.removeItem(at: destinationURL)
+                }
+                return 0
+            }
+            try Task.checkCancellation()
+            let opf = makeEPUBPackageOPF(
+                packageID: packageID,
+                title: title,
+                author: author,
+                chapterCount: chapterTitles.count,
+                cover: cover
+            )
+            let ncx = makeEPUBTocNCX(
+                packageID: packageID,
+                title: title,
+                chapterTitles: chapterTitles
+            )
+            try writer?.add(name: "OEBPS/content.opf", data: Data(opf.utf8))
+            try writer?.add(name: "OEBPS/toc.ncx", data: Data(ncx.utf8))
+            try writer?.finish()
+            writer = nil
+            return chapterTitles.count
+        } catch {
+            writer = nil
+            if createdDestination {
+                try? FileManager.default.removeItem(at: destinationURL)
+            }
+            throw error
+        }
+    }
+
     private static func makeTXT(
         bookTitle: String,
         author: String?,
@@ -204,30 +287,124 @@ enum BookExportService {
         coverData: Data?,
         coverMediaType: String?
     ) -> Data {
-        let safeTitle = escapeXML(bookTitle)
-        let safeAuthor = escapeXML(author?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty ?? "未知作者")
         let packageID = UUID().uuidString
         // 使用实际图片格式，错误页或伪造的 Content-Type 不能进入 EPUB 清单。
         let cover = normalizedCover(coverData)
-        let resolvedCoverMediaType = cover?.mediaType ?? "image/png"
-        let coverExtension = cover?.fileExtension ?? "png"
-        let coverManifest = cover == nil
-            ? ""
-            : #"    <item id="cover-image" href="cover.\#(coverExtension)" media-type="\#(resolvedCoverMediaType)"/>"#
+        let chapterTitles = chapters.map { cleanTitle($0.title, fallback: "未命名章节") }
+
+        var entries = [
+            StoredZip.Entry(name: "mimetype", data: Data("application/epub+zip".utf8)),
+            StoredZip.Entry(
+                name: "META-INF/container.xml",
+                data: Data(makeEPUBContainerXML().utf8)
+            ),
+            StoredZip.Entry(
+                name: "OEBPS/content.opf",
+                data: Data(makeEPUBPackageOPF(
+                    packageID: packageID,
+                    title: bookTitle,
+                    author: author,
+                    chapterCount: chapters.count,
+                    cover: cover
+                ).utf8)
+            ),
+            StoredZip.Entry(
+                name: "OEBPS/toc.ncx",
+                data: Data(makeEPUBTocNCX(
+                    packageID: packageID,
+                    title: bookTitle,
+                    chapterTitles: chapterTitles
+                ).utf8)
+            )
+        ]
+        if let cover {
+            entries.append(
+                StoredZip.Entry(
+                    name: "OEBPS/cover.\(cover.fileExtension)",
+                    data: cover.data
+                )
+            )
+        }
+        for (index, chapter) in chapters.enumerated() {
+            entries.append(
+                StoredZip.Entry(
+                    name: "OEBPS/chapter\(index + 1).xhtml",
+                    data: Data(makeEPUBChapterXHTML(
+                        title: chapterTitles[index],
+                        content: chapter.content
+                    ).utf8)
+                )
+            )
+        }
+        return StoredZip.make(entries: entries)
+    }
+
+    private static func makeEPUBContainerXML() -> String {
+        """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+          <rootfiles>
+            <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>
+          </rootfiles>
+        </container>
+        """
+    }
+
+    private static func makeEPUBPackageOPF(
+        packageID: String,
+        title: String,
+        author: String?,
+        chapterCount: Int,
+        cover: (data: Data, mediaType: String, fileExtension: String)?
+    ) -> String {
+        let safeTitle = escapeXML(title)
+        let safeAuthor = escapeXML(author?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty ?? "未知作者")
+        let coverManifest = cover.map {
+            #"    <item id="cover-image" href="cover.\#($0.fileExtension)" media-type="\#($0.mediaType)"/>"#
+        } ?? ""
         let coverMeta = cover == nil
             ? ""
             : #"    <meta name="cover" content="cover-image"/>"#
-        let manifestItems = chapters.enumerated()
-            .map { index, _ in
+        let manifestItems = (0..<max(0, chapterCount))
+            .map { index in
                 #"    <item id="chapter\#(index + 1)" href="chapter\#(index + 1).xhtml" media-type="application/xhtml+xml"/>"#
             }
             .joined(separator: "\n")
-        let spineItems = chapters.indices
+        let spineItems = (0..<max(0, chapterCount))
             .map { #"    <itemref idref="chapter\#($0 + 1)"/>"# }
             .joined(separator: "\n")
-        let navPoints = chapters.enumerated()
-            .map { index, chapter in
-                let safeChapter = escapeXML(cleanTitle(chapter.title, fallback: "未命名章节"))
+
+        return """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <package xmlns="http://www.idpf.org/2007/opf" unique-identifier="book-id" version="2.0">
+          <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+            <dc:identifier id="book-id">urn:uuid:\(packageID)</dc:identifier>
+            <dc:title>\(safeTitle)</dc:title>
+            <dc:creator>\(safeAuthor)</dc:creator>
+            <dc:language>zh-CN</dc:language>
+        \(coverMeta)
+          </metadata>
+          <manifest>
+            <item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>
+        \(coverManifest)
+        \(manifestItems)
+          </manifest>
+          <spine toc="ncx">
+        \(spineItems)
+          </spine>
+        </package>
+        """
+    }
+
+    private static func makeEPUBTocNCX(
+        packageID: String,
+        title: String,
+        chapterTitles: [String]
+    ) -> String {
+        let safeTitle = escapeXML(title)
+        let navPoints = chapterTitles.enumerated()
+            .map { index, chapterTitle in
+                let safeChapter = escapeXML(chapterTitle)
                 return """
                     <navPoint id="chapter\(index + 1)" playOrder="\(index + 1)">
                       <navLabel><text>\(safeChapter)</text></navLabel>
@@ -237,106 +414,51 @@ enum BookExportService {
             }
             .joined(separator: "\n")
 
-        var entries = [
-            StoredZip.Entry(name: "mimetype", data: Data("application/epub+zip".utf8)),
-            StoredZip.Entry(
-                name: "META-INF/container.xml",
-                data: Data("""
-                <?xml version="1.0" encoding="UTF-8"?>
-                <container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
-                  <rootfiles>
-                    <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>
-                  </rootfiles>
-                </container>
-                """.utf8)
-            ),
-            StoredZip.Entry(
-                name: "OEBPS/content.opf",
-                data: Data("""
-                <?xml version="1.0" encoding="UTF-8"?>
-                <package xmlns="http://www.idpf.org/2007/opf" unique-identifier="book-id" version="2.0">
-                  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
-                    <dc:identifier id="book-id">urn:uuid:\(packageID)</dc:identifier>
-                    <dc:title>\(safeTitle)</dc:title>
-                    <dc:creator>\(safeAuthor)</dc:creator>
-                    <dc:language>zh-CN</dc:language>
-                \(coverMeta)
-                  </metadata>
-                  <manifest>
-                    <item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>
-                \(coverManifest)
-                \(manifestItems)
-                  </manifest>
-                  <spine toc="ncx">
-                \(spineItems)
-                  </spine>
-                </package>
-                """.utf8)
-            ),
-            StoredZip.Entry(
-                name: "OEBPS/toc.ncx",
-                data: Data("""
-                <?xml version="1.0" encoding="UTF-8"?>
-                <ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" version="2005-1">
-                  <head><meta name="dtb:uid" content="urn:uuid:\(packageID)"/></head>
-                  <docTitle><text>\(safeTitle)</text></docTitle>
-                  <navMap>
-                \(navPoints)
-                  </navMap>
-                </ncx>
-                """.utf8)
-            )
-        ]
-        if let cover {
-            entries.append(
-                StoredZip.Entry(
-                    name: "OEBPS/cover.\(coverExtension)",
-                    data: cover.data
-                )
-            )
-        }
-        for (index, chapter) in chapters.enumerated() {
-            let safeChapter = escapeXML(cleanTitle(chapter.title, fallback: "未命名章节"))
-            let paragraphs = chapter.content
-                .components(separatedBy: .newlines)
-                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-                .filter { !$0.isEmpty }
-                .map { "<p>\(escapeXML($0))</p>" }
-                .joined(separator: "\n")
-            entries.append(
-                StoredZip.Entry(
-                    name: "OEBPS/chapter\(index + 1).xhtml",
-                    data: Data("""
-                    <?xml version="1.0" encoding="UTF-8"?>
-                    <!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.1//EN" "http://www.w3.org/TR/xhtml11/DTD/xhtml11.dtd">
-                    <html xmlns="http://www.w3.org/1999/xhtml" xml:lang="zh-CN">
-                      <head>
-                        <title>\(safeChapter)</title>
-                        <meta http-equiv="Content-Type" content="text/html; charset=utf-8"/>
-                        <style type="text/css">body { line-height: 1.8; } p { margin: 0 0 1em; text-indent: 2em; }</style>
-                      </head>
-                      <body>
-                        <h1>\(safeChapter)</h1>
-                        \(paragraphs)
-                      </body>
-                    </html>
-                    """.utf8)
-                )
-            )
-        }
-        return StoredZip.make(entries: entries)
+        return """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" version="2005-1">
+          <head><meta name="dtb:uid" content="urn:uuid:\(packageID)"/></head>
+          <docTitle><text>\(safeTitle)</text></docTitle>
+          <navMap>
+        \(navPoints)
+          </navMap>
+        </ncx>
+        """
+    }
+
+    private static func makeEPUBChapterXHTML(title: String, content: String) -> String {
+        let safeChapter = escapeXML(title)
+        let paragraphs = content
+            .components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+            .map { "<p>\(escapeXML($0))</p>" }
+            .joined(separator: "\n")
+
+        return """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.1//EN" "http://www.w3.org/TR/xhtml11/DTD/xhtml11.dtd">
+        <html xmlns="http://www.w3.org/1999/xhtml" xml:lang="zh-CN">
+          <head>
+            <title>\(safeChapter)</title>
+            <meta http-equiv="Content-Type" content="text/html; charset=utf-8"/>
+            <style type="text/css">body { line-height: 1.8; } p { margin: 0 0 1em; text-indent: 2em; }</style>
+          </head>
+          <body>
+            <h1>\(safeChapter)</h1>
+            \(paragraphs)
+          </body>
+        </html>
+        """
     }
 
     private static func cleanTitle(_ value: String, fallback: String) -> String {
-        let trimmed = xmlCharacters(value).trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = LANOPDSCatalog.xmlCharacters(value).trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? fallback : trimmed
     }
 
     private static func safeFileName(_ value: String) -> String {
-        let invalid = CharacterSet(charactersIn: "/\\?%*|\"<>:")
-        let pieces = value.components(separatedBy: invalid).joined(separator: "-")
-        let trimmed = pieces.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? "reader-export" : String(trimmed.prefix(80))
+        LANOPDSCatalog.safeFileName(value)
     }
 
     private static func uniqueArchiveName(
@@ -368,23 +490,7 @@ enum BookExportService {
     }
 
     private static func escapeXML(_ value: String) -> String {
-        xmlCharacters(value)
-            .replacingOccurrences(of: "&", with: "&amp;")
-            .replacingOccurrences(of: "<", with: "&lt;")
-            .replacingOccurrences(of: ">", with: "&gt;")
-            .replacingOccurrences(of: "\"", with: "&quot;")
-            .replacingOccurrences(of: "'", with: "&apos;")
-    }
-
-    /// XML 1.0 Char 规则；保留换行、制表符和非 BMP 字符。
-    private static func xmlCharacters(_ value: String) -> String {
-        String(String.UnicodeScalarView(value.unicodeScalars.filter {
-            let scalar = $0.value
-            return scalar == 0x09 || scalar == 0x0A || scalar == 0x0D
-                || (0x20...0xD7FF).contains(scalar)
-                || (0xE000...0xFFFD).contains(scalar)
-                || (0x10000...0x10FFFF).contains(scalar)
-        }))
+        LANOPDSCatalog.escapeXML(value)
     }
 
     private static func normalizedCover(_ data: Data?) -> (data: Data, mediaType: String, fileExtension: String)? {
@@ -414,7 +520,7 @@ private enum StoredZip {
     }
 
     private struct CentralDirectoryEntry {
-        let name: String
+        let nameData: Data
         let crc: UInt32
         let size: UInt32
         let localHeaderOffset: UInt32
@@ -424,10 +530,25 @@ private enum StoredZip {
     static func make(entries: [Entry]) -> Data {
         var output = Data()
         var centralEntries: [CentralDirectoryEntry] = []
+        var centralDirectoryBytes: Int64 = 0
+        let maxArchiveBytes = LocalBookArchive.maximumArchiveBytes
 
         for entry in entries {
+            guard centralEntries.count < Int(UInt16.max) else { break }
             let nameData = Data(entry.name.utf8)
-            let crc = CRC32.checksum(entry.data)
+            guard nameData.count <= Int(UInt16.max),
+                  Int64(entry.data.count) <= Int64(UInt32.max) else {
+                continue
+            }
+            let localEntryBytes = Int64(30 + nameData.count + entry.data.count)
+            let centralEntryBytes = Int64(46 + nameData.count)
+            let projectedTotal = Int64(output.count) + localEntryBytes + centralDirectoryBytes + centralEntryBytes + 22
+            guard projectedTotal <= Int64(UInt32.max),
+                  projectedTotal < maxArchiveBytes else {
+                break
+            }
+
+            let crc = StreamingCRC32.checksum(entry.data)
             let offset = UInt32(output.count)
             let flags: UInt16 = nameData.contains(where: { $0 >= 0x80 }) ? 0x0800 : 0
 
@@ -446,17 +567,17 @@ private enum StoredZip {
             output.append(entry.data)
 
             centralEntries.append(CentralDirectoryEntry(
-                name: entry.name,
+                nameData: nameData,
                 crc: crc,
                 size: UInt32(entry.data.count),
                 localHeaderOffset: offset,
                 flags: flags
             ))
+            centralDirectoryBytes += centralEntryBytes
         }
 
         let centralDirectoryOffset = UInt32(output.count)
         for entry in centralEntries {
-            let nameData = Data(entry.name.utf8)
             output.appendUInt32LE(0x02014b50)
             output.appendUInt16LE(20)
             output.appendUInt16LE(20)
@@ -467,14 +588,14 @@ private enum StoredZip {
             output.appendUInt32LE(entry.crc)
             output.appendUInt32LE(entry.size)
             output.appendUInt32LE(entry.size)
-            output.appendUInt16LE(UInt16(nameData.count))
+            output.appendUInt16LE(UInt16(entry.nameData.count))
             output.appendUInt16LE(0)
             output.appendUInt16LE(0)
             output.appendUInt16LE(0)
             output.appendUInt16LE(0)
             output.appendUInt32LE(0)
             output.appendUInt32LE(entry.localHeaderOffset)
-            output.append(nameData)
+            output.append(entry.nameData)
         }
 
         let centralDirectorySize = UInt32(output.count) - centralDirectoryOffset
@@ -487,29 +608,6 @@ private enum StoredZip {
         output.appendUInt32LE(centralDirectoryOffset)
         output.appendUInt16LE(0)
         return output
-    }
-}
-
-private enum CRC32 {
-    private static let table: [UInt32] = (0..<256).map { value in
-        var crc = UInt32(value)
-        for _ in 0..<8 {
-            if crc & 1 == 1 {
-                crc = (crc >> 1) ^ 0xedb88320
-            } else {
-                crc >>= 1
-            }
-        }
-        return crc
-    }
-
-    static func checksum(_ data: Data) -> UInt32 {
-        var crc: UInt32 = 0xffffffff
-        for byte in data {
-            let index = Int((crc ^ UInt32(byte)) & 0xff)
-            crc = (crc >> 8) ^ table[index]
-        }
-        return crc ^ 0xffffffff
     }
 }
 

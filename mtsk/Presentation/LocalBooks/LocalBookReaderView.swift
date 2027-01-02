@@ -71,6 +71,7 @@ struct LocalBookReaderView: View {
     @State private var textOffset: Int?
     @State private var initialTextOffset: Int?
     @State private var jumpToLastPage = false
+    @State private var isApplyingLANExternalSync = false
     @State private var localBookmarks: [BookmarkEntry] = []
     @State private var loadedLocalBookmarksBookID: String?
     @State private var isWritingLocalBookmark = false
@@ -1072,6 +1073,9 @@ struct LocalBookReaderView: View {
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in
             readingSession.pause()
         }
+        .onReceive(NotificationCenter.default.publisher(for: .lanReadingProgressDidSync)) { notification in
+            handleLANExternalProgressSync(notification)
+        }
         .onChangeCompat(of: scenePhase) { phase in
             brightnessController.handleScenePhaseChange(phase)
             if phase != .active {
@@ -1345,6 +1349,52 @@ struct LocalBookReaderView: View {
     /// 把阅读页跳到上次听到的位置（只移阅读位置，不改变播放状态），流程与在线阅读器一致：
     /// 正在播时先回到活动朗读位置并恢复跟随；否则读库取最新进度，按目录定位章节、打开正文、
     /// 用文字锚点把保存偏移换算到当前文本后再跳过去。
+    private func handleLANExternalProgressSync(_ notification: Notification) {
+        guard let event = LANExternalProgressSyncEvent.decode(from: notification),
+              event.isLocal,
+              event.bookID == book.id,
+              !usesOriginalEPUB,
+              book.format != .pdf,
+              (0..<chapterCount).contains(event.chapterIndex) else {
+            return
+        }
+        let currentOffset = textOffset ?? initialTextOffset ?? 0
+        if chapter == event.chapterIndex, abs(currentOffset - event.textOffset) <= 16 {
+            return
+        }
+        // 取消待落盘旧位置任务，避免把手机内存旧进度反写覆盖电纸书刚同步的新位置。
+        progressSaveTask?.cancel()
+        progressSaveTask = nil
+        let summary = event.displayChapterTitle
+        if localSpeechPosition != nil {
+            showReaderToast("电纸书已同步进度：\(summary)")
+            return
+        }
+        speechJumpTask?.cancel()
+        isApplyingLANExternalSync = true
+        let bookID = book.id
+        speechJumpTask = Task { @MainActor in
+            defer { isApplyingLANExternalSync = false }
+            autoReadSession.pause()
+            jumpToLastPage = false
+            let result = await paging.prepareChapter(
+                event.chapterIndex,
+                count: chapterCount,
+                transform: localTextTransform,
+                pdfDisplayMode: pdfDisplayMode
+            )
+            guard !Task.isCancelled, book.id == bookID else { return }
+            guard case .ready = result else {
+                showReaderToast("电纸书进度同步跳转失败，请手动切换至\(summary)")
+                return
+            }
+            let maxOffset = max((paging.chapters[event.chapterIndex]?.text.utf16.count ?? 1) - 1, 0)
+            let clamped = min(max(event.textOffset, 0), maxOffset)
+            goToChapter(event.chapterIndex, offset: clamped, deferProgressSave: true)
+            showReaderToast("已同步电纸书进度：\(summary)")
+        }
+    }
+
     private func jumpToSavedListeningPosition() {
         if localSpeechPosition != nil {
             closePanel()
@@ -3981,6 +4031,7 @@ struct LocalBookReaderView: View {
     /// 立即落盘：离场、切后台和退出阅读器时用（取消等待中的合并写，写完刷新书架进度）。
     /// 若存在未确认落页的目录跳转，写入跳转前的回滚位置，绝不保存未确认目标章。
     private func save(readingUpdateSource: LastActualReadingUpdateSource? = nil) {
+        guard !isApplyingLANExternalSync else { return }
         guard let payload = makeImmediateProgressSavePayload(readingUpdateSource: readingUpdateSource) else {
             return
         }

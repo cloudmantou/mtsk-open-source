@@ -11,6 +11,59 @@ import UIKit
 extension Notification.Name {
     static let bookshelfDidChange = Notification.Name("bookshelf.didChange")
     static let readerFontDidChange = Notification.Name("reader.font.didChange")
+    static let lanReadingProgressDidSync = Notification.Name("lanReading.progressDidSync")
+}
+
+/// 局域网协同（网页 / KOReader）写入阅读进度后的广播载荷，供前台阅读器实时同步跳转。
+struct LANExternalProgressSyncEvent: Equatable, Sendable {
+    let bookID: String
+    let isLocal: Bool
+    let chapterIndex: Int
+    let chapterTitle: String
+    let textOffset: Int
+
+    var displayChapterTitle: String {
+        let trimmed = chapterTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? "第 \(chapterIndex + 1) 章" : trimmed
+    }
+
+    private static let bookIDKey = "bookID"
+    private static let isLocalKey = "isLocal"
+    private static let chapterIndexKey = "chapterIndex"
+    private static let chapterTitleKey = "chapterTitle"
+    private static let textOffsetKey = "textOffset"
+
+    static func post(_ event: LANExternalProgressSyncEvent, center: NotificationCenter = .default) {
+        center.post(
+            name: .lanReadingProgressDidSync,
+            object: event.bookID,
+            userInfo: [
+                bookIDKey: event.bookID,
+                isLocalKey: event.isLocal,
+                chapterIndexKey: event.chapterIndex,
+                chapterTitleKey: event.chapterTitle,
+                textOffsetKey: event.textOffset
+            ]
+        )
+    }
+
+    static func decode(from notification: Notification) -> LANExternalProgressSyncEvent? {
+        guard let userInfo = notification.userInfo,
+              let bookID = (userInfo[bookIDKey] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !bookID.isEmpty,
+              let isLocal = userInfo[isLocalKey] as? Bool,
+              let chapterIndex = userInfo[chapterIndexKey] as? Int,
+              let textOffset = userInfo[textOffsetKey] as? Int else {
+            return nil
+        }
+        return LANExternalProgressSyncEvent(
+            bookID: bookID,
+            isLocal: isLocal,
+            chapterIndex: chapterIndex,
+            chapterTitle: userInfo[chapterTitleKey] as? String ?? "",
+            textOffset: max(0, textOffset)
+        )
+    }
 }
 
 /// 书架变更通知的事件语义，用于区分单书进度更新、单书增改/移除与批量重载。

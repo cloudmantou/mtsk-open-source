@@ -409,6 +409,7 @@ final class LocalWiFiTransferServer: @unchecked Sendable {
 
 private final class ConnectionSession: @unchecked Sendable {
     private static let maxHeaderBytes = 32 * 1024
+    private static let fileStreamChunkSize = 256 * 1024
 
     private let connection: NWConnection
     private let configuration: LocalWiFiTransferServer.Configuration
@@ -427,9 +428,12 @@ private final class ConnectionSession: @unchecked Sendable {
     private var bodyFileURL: URL?
     private var bodyFileHandle: FileHandle?
     private var bodyBytesReceived = 0
+    private var responseFileHandle: FileHandle?
+    private var responseTempFileURL: URL?
     private var finished = false
     private var closed = false
     private var requestTask: Task<Void, Never>?
+    private var isReadingHandlerCompleted = false
     private let idleTimer: DispatchSourceTimer
 
     private struct RequestHead {
@@ -524,7 +528,7 @@ private final class ConnectionSession: @unchecked Sendable {
             }
             if let reading = configuration.reading {
                 if let error = LANHTTP.validate(method: head.method, path: head.path, headers: head.headers, authority: authority) {
-                    sendReading(error)
+                    sendReading(error, method: head.method)
                     return
                 }
                 parsedRequest = head
@@ -597,29 +601,148 @@ private final class ConnectionSession: @unchecked Sendable {
         }
     }
 
+    private static func discardTempFileIfNeeded(from reply: LANHTTP.Response) {
+        if case .file(let url, _, true) = reply.payload {
+            try? FileManager.default.removeItem(at: url)
+        }
+    }
+
     private func receiveReading(_ data: Data, head: RequestHead, reading: LANHTTP) {
         if head.method == "POST" {
             guard jsonBody.count + data.count <= head.contentLength else {
-                sendReading(.problem(400, "请求长度不符。"))
+                sendReading(.problem(400, "请求长度不符。"), method: head.method)
                 return
             }
             jsonBody.append(data)
             guard jsonBody.count == head.contentLength else { return }
         }
         finished = true
-        let request = LANHTTP.Request(route: head.path, body: jsonBody, userAgent: head.headers["user-agent"] ?? "")
+        if head.path.hasPrefix("/api/v1/sources/") {
+            // 换源搜索与正文预检可能耗时超过 60s，放宽服务端空闲超时避免已落库后提前断开响应。
+            idleTimer.schedule(deadline: .now() + 120)
+        }
+        let request = LANHTTP.Request(
+            method: head.method,
+            route: head.path,
+            queryItems: head.queryItems,
+            body: jsonBody,
+            userAgent: head.headers["user-agent"] ?? ""
+        )
         requestTask = Task { [weak self, queue] in
             let reply = await reading.handle(request)
-            guard !Task.isCancelled else { return }
-            queue.async { [weak self] in self?.sendReading(reply) }
+            guard !Task.isCancelled, self != nil else {
+                Self.discardTempFileIfNeeded(from: reply)
+                return
+            }
+            queue.async { [weak self] in
+                guard let self else {
+                    Self.discardTempFileIfNeeded(from: reply)
+                    return
+                }
+                self.isReadingHandlerCompleted = true
+                self.sendReading(reply, method: head.method)
+            }
         }
     }
 
-    private func sendReading(_ reply: LANHTTP.Response) {
-        guard !closed else { return }
+    private func sendReading(_ reply: LANHTTP.Response, method: String = "GET") {
+        guard !closed else {
+            Self.discardTempFileIfNeeded(from: reply)
+            return
+        }
         let reason = HTTPURLResponse.localizedString(forStatusCode: reply.status)
-        sendRaw(status: reply.status, statusText: reason.unicodeScalars.allSatisfy(\.isASCII) ? reason : "Response",
-                contentType: reply.mime, body: reply.body)
+        let statusText = reason.unicodeScalars.allSatisfy(\.isASCII) ? reason : "Response"
+        let isHead = method == "HEAD"
+        let safeByteCount = reply.contentLength
+
+        switch reply.payload {
+        case .data(let data):
+            sendRaw(
+                status: reply.status,
+                statusText: statusText,
+                contentType: reply.mime,
+                contentLength: safeByteCount,
+                extraHeaders: reply.extraHeaders,
+                body: isHead ? Data() : data
+            )
+        case .file(let url, _, let deleteWhenDone):
+            if deleteWhenDone {
+                responseTempFileURL = url
+            }
+            if isHead {
+                sendRaw(
+                    status: reply.status,
+                    statusText: statusText,
+                    contentType: reply.mime,
+                    contentLength: safeByteCount,
+                    extraHeaders: reply.extraHeaders,
+                    body: Data()
+                )
+                return
+            }
+            let handle: FileHandle
+            do {
+                handle = try FileHandle(forReadingFrom: url)
+            } catch {
+                sendJSON(status: 404, payload: ["ok": false, "error": "文件不存在或无法读取。"])
+                return
+            }
+            responseFileHandle = handle
+            finished = true
+            let header = buildResponseHeader(
+                status: reply.status,
+                statusText: statusText,
+                contentType: reply.mime,
+                contentLength: safeByteCount,
+                extraHeaders: reply.extraHeaders
+            )
+            idleTimer.schedule(deadline: .now() + 60)
+            connection.send(
+                content: Data(header.utf8),
+                isComplete: safeByteCount == 0,
+                completion: .contentProcessed { [weak self] error in
+                    guard let self else { return }
+                    if error != nil || self.closed || safeByteCount == 0 {
+                        self.cleanupAndClose()
+                        return
+                    }
+                    self.idleTimer.schedule(deadline: .now() + 60)
+                    self.sendNextFileChunk(remaining: safeByteCount)
+                }
+            )
+        }
+    }
+
+    private func sendNextFileChunk(remaining: Int64) {
+        guard !closed, let handle = responseFileHandle, remaining > 0 else {
+            cleanupAndClose()
+            return
+        }
+        let chunkData: Data? = autoreleasepool {
+            let toRead = Int(min(Int64(Self.fileStreamChunkSize), remaining))
+            return try? handle.read(upToCount: toRead)
+        }
+        guard let chunk = chunkData, !chunk.isEmpty else {
+            // File truncated mid-stream or read error: abort TCP connection cleanly so client detects incomplete transfer.
+            cleanupAndClose()
+            return
+        }
+        idleTimer.schedule(deadline: .now() + 60)
+        let nextRemaining = remaining - Int64(chunk.count)
+        let isFinal = nextRemaining <= 0
+        connection.send(content: chunk, isComplete: isFinal, completion: .contentProcessed { [weak self] error in
+            guard let self else { return }
+            if error != nil || self.closed {
+                self.cleanupAndClose()
+                return
+            }
+            self.idleTimer.schedule(deadline: .now() + 60)
+            if isFinal {
+                self.cleanupAndClose()
+            } else {
+                self.sendNextFileChunk(remaining: nextRemaining)
+            }
+        })
     }
 
     private func appendBodyBytes(_ data: Data, head: RequestHead) {
@@ -755,6 +878,60 @@ private final class ConnectionSession: @unchecked Sendable {
         }
     }
 
+    private static func parseRequestTarget(_ rawTarget: String) -> (path: String, queryItems: [String: String])? {
+        let withoutFragment: Substring
+        if let hashIndex = rawTarget.firstIndex(of: "#") {
+            withoutFragment = rawTarget[..<hashIndex]
+        } else {
+            withoutFragment = rawTarget[...]
+        }
+        let rawPathSub: Substring
+        let rawQuerySub: Substring?
+        if let qIndex = withoutFragment.firstIndex(of: "?") {
+            rawPathSub = withoutFragment[..<qIndex]
+            rawQuerySub = withoutFragment[withoutFragment.index(after: qIndex)...]
+        } else {
+            rawPathSub = withoutFragment
+            rawQuerySub = nil
+        }
+
+        let path: String
+        if let components = URLComponents(string: "http://localhost" + String(withoutFragment)),
+           !components.path.isEmpty {
+            path = components.path
+        } else {
+            guard rawPathSub.hasPrefix("/"),
+                  let decodedPath = String(rawPathSub).removingPercentEncoding,
+                  decodedPath.hasPrefix("/") else {
+                return nil
+            }
+            path = decodedPath
+        }
+
+        var queryItems: [String: String] = [:]
+        if let rawQuerySub, !rawQuerySub.isEmpty {
+            let plusAsSpace = path == "/opds/search"
+            for pair in rawQuerySub.split(separator: "&", omittingEmptySubsequences: true) {
+                let rawKey: Substring
+                let rawVal: Substring
+                if let eq = pair.firstIndex(of: "=") {
+                    rawKey = pair[..<eq]
+                    rawVal = pair[pair.index(after: eq)...]
+                } else {
+                    rawKey = pair
+                    rawVal = ""
+                }
+                let normalizedKey = plusAsSpace ? rawKey.replacingOccurrences(of: "+", with: " ") : String(rawKey)
+                let normalizedVal = plusAsSpace ? rawVal.replacingOccurrences(of: "+", with: " ") : String(rawVal)
+                let key = normalizedKey.removingPercentEncoding ?? normalizedKey
+                guard !key.isEmpty else { continue }
+                let value = normalizedVal.removingPercentEncoding ?? normalizedVal
+                queryItems[key] = value
+            }
+        }
+        return (path, queryItems)
+    }
+
     private func parseHead(_ data: Data) -> RequestHead? {
         guard let text = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1) else {
             return nil
@@ -765,12 +942,11 @@ private final class ConnectionSession: @unchecked Sendable {
         guard parts.count >= 2 else { return nil }
         let method = String(parts[0]).uppercased()
         let rawTarget = String(parts[1])
-        let components = URLComponents(string: "http://localhost" + rawTarget)
-        let path = components?.path ?? rawTarget
-        var queryItems: [String: String] = [:]
-        for item in components?.queryItems ?? [] {
-            queryItems[item.name] = item.value ?? ""
+        guard let parsedTarget = Self.parseRequestTarget(rawTarget) else {
+            return nil
         }
+        let path = parsedTarget.path
+        let queryItems = parsedTarget.queryItems
         var headers: [String: String] = [:]
         for line in lines.dropFirst() {
             guard let colon = line.firstIndex(of: ":") else { continue }
@@ -799,15 +975,50 @@ private final class ConnectionSession: @unchecked Sendable {
         sendRaw(status: status, statusText: text, contentType: "application/json; charset=utf-8", body: data)
     }
 
-    private func sendRaw(status: Int, statusText: String, contentType: String, body: Data) {
-        finished = true
-        let header =
+    private func buildResponseHeader(
+        status: Int,
+        statusText: String,
+        contentType: String,
+        contentLength: Int64,
+        extraHeaders: [(String, String)] = []
+    ) -> String {
+        let safeContentLength = max(0, contentLength)
+        var header =
             "HTTP/1.1 \(status) \(statusText)\r\n" +
             "Content-Type: \(contentType)\r\n" +
-            "Content-Length: \(body.count)\r\n" +
-            (configuration.reading != nil ? LANHTTP.securityHeaders : "") +
+            "Content-Length: \(safeContentLength)\r\n"
+        for (name, value) in extraHeaders {
+            let safeName = String(String.UnicodeScalarView(name.unicodeScalars.filter { $0 != "\r" && $0 != "\n" }))
+            let safeValue = String(String.UnicodeScalarView(value.unicodeScalars.filter { $0 != "\r" && $0 != "\n" }))
+            guard !safeName.isEmpty else { continue }
+            header += "\(safeName): \(safeValue)\r\n"
+        }
+        if configuration.reading != nil {
+            header += LANHTTP.securityHeaders
+        }
+        header +=
             "Cache-Control: no-store\r\n" +
             "Connection: close\r\n\r\n"
+        return header
+    }
+
+    private func sendRaw(
+        status: Int,
+        statusText: String,
+        contentType: String,
+        contentLength: Int64? = nil,
+        extraHeaders: [(String, String)] = [],
+        body: Data
+    ) {
+        finished = true
+        let resolvedLength = max(0, contentLength ?? Int64(body.count))
+        let header = buildResponseHeader(
+            status: status,
+            statusText: statusText,
+            contentType: contentType,
+            contentLength: resolvedLength,
+            extraHeaders: extraHeaders
+        )
         var response = Data(header.utf8)
         response.append(body)
         connection.send(content: response, isComplete: true, completion: .contentProcessed { [weak self] _ in
@@ -822,9 +1033,20 @@ private final class ConnectionSession: @unchecked Sendable {
         idleTimer.cancel()
         try? bodyFileHandle?.close()
         bodyFileHandle = nil
+        try? responseFileHandle?.close()
+        responseFileHandle = nil
+        if let tempURL = responseTempFileURL {
+            responseTempFileURL = nil
+            try? FileManager.default.removeItem(at: tempURL)
+        }
         if let requestTask {
-            // The import owns its files until it has finished reading or copying them.
-            requestTask.cancel()
+            if !isReadingHandlerCompleted {
+                // Upload task owns stagingRoot; reading task will clean up its reply temp file on cancellation.
+                requestTask.cancel()
+            } else {
+                try? FileManager.default.removeItem(at: stagingRoot)
+            }
+            self.requestTask = nil
         } else {
             try? FileManager.default.removeItem(at: stagingRoot)
         }

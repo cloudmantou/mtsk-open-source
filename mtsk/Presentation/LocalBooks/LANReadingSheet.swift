@@ -9,6 +9,11 @@ struct LANReadingSheet: View {
     private let premiumGate: PremiumGate
     @Environment(\.dismiss) private var dismiss
     @State private var copied = false
+    @State private var copiedToken = UUID()
+    @State private var opdsCopied = false
+    @State private var opdsCopiedToken = UUID()
+    @State private var pluginCopied = false
+    @State private var pluginCopiedToken = UUID()
     @State private var previousIdleTimer: Bool?
     @State private var hostInput = ""
     @State private var portInput = ""
@@ -17,6 +22,8 @@ struct LANReadingSheet: View {
     @State private var refreshHintToken = UUID()
     @State private var paywallFeature: PremiumFeature?
     @State private var entitlementTask: Task<Void, Never>?
+    @State private var showGuideSheet = false
+    @State private var expandsNetworkSettings = false
     private static let qrContext = CIContext()
 
     @MainActor
@@ -47,6 +54,20 @@ struct LANReadingSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .hidesNavigationBarCompat(false)
             .immersiveNavigationBarCompat()
+            .toolbar {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button {
+                        showGuideSheet = true
+                    } label: {
+                        Image(systemName: "questionmark.circle")
+                    }
+                    .accessibilityLabel("使用说明与电纸书接入")
+                    .accessibilityIdentifier("lanReading.guideButton")
+                }
+            }
+            .sheet(isPresented: $showGuideSheet) {
+                guideSheet
+            }
             .overlay(alignment: .top) {
                 if let hint = refreshHint {
                     Text(hint)
@@ -92,7 +113,15 @@ struct LANReadingSheet: View {
         }
         .onChangeCompat(of: service.isSharing) { sharing in
             if sharing { setScreenAwake(true) }
-            else { restoreIdleTimer(); copied = false }
+            else {
+                restoreIdleTimer()
+                copiedToken = UUID()
+                opdsCopiedToken = UUID()
+                pluginCopiedToken = UUID()
+                copied = false
+                opdsCopied = false
+                pluginCopied = false
+            }
         }
         .onChangeCompat(of: service.serverState) { state in
             if case .failed(let message) = state { alertMessage = message }
@@ -136,7 +165,7 @@ struct LANReadingSheet: View {
                     .frame(width: 26)
                 VStack(alignment: .leading, spacing: 2) {
                     Text("局域网服务")
-                    Text(service.isSharing ? "已开启 · 同一 Wi‑Fi 可直接访问" : "已关闭 · 打开后开始共享所选书架")
+                    Text(service.isSharing ? "已开启 · 同一 Wi‑Fi 可访问" : "已关闭 · 开启后共享所选书架")
                         .font(.footnote).foregroundStyle(InkPaper.secondaryText)
                 }
                 Spacer(minLength: 0)
@@ -147,9 +176,6 @@ struct LANReadingSheet: View {
                     .accessibilityIdentifier("lanReading.enabled")
             }
             .padding(.vertical, 2)
-        } footer: {
-            Text("首次打开默认关闭。开启后退出本页或切到后台会继续服务，后台期间会向系统申请短暂保活时间；系统挂起期间访问会暂时中断，退出 App 时自动关闭服务。")
-                .foregroundStyle(InkPaper.secondaryText)
         }
     }
 
@@ -174,12 +200,15 @@ struct LANReadingSheet: View {
                                 .accessibilityLabel("连接地址二维码")
                                 .accessibilityHint("电脑浏览器扫码，或点按下方地址复制")
                         }
-                        Button { copyAddress(url) } label: {
+                        Button {
+                            copyToPasteboard(url, announcement: "已复制局域网地址", copied: $copied, token: $copiedToken)
+                        } label: {
                             VStack(spacing: 6) {
                                 Text(url)
                                     .font(.system(.callout, design: .monospaced).weight(.semibold))
                                     .foregroundStyle(XiangseStyle.accent)
                                     .multilineTextAlignment(.center)
+                                    .fixedSize(horizontal: false, vertical: true)
                                     .frame(maxWidth: .infinity)
                                 Label(copied ? "已复制地址" : "轻点地址复制", systemImage: copied ? "checkmark.circle.fill" : "doc.on.doc")
                                     .font(.subheadline.weight(.medium))
@@ -203,12 +232,35 @@ struct LANReadingSheet: View {
                                 .foregroundStyle(.orange)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                         }
-                        Text("电脑与手机需连接同一 Wi‑Fi，在浏览器打开上面的地址即可直接进入书架。局域网内任何能打开该地址的设备都可以访问并保存进度，请仅在可信的私人 Wi‑Fi 使用；普通 HTTP 连接未加密，共享会保持到你手动关闭或退出 App。")
-                            .font(.footnote)
-                            .foregroundStyle(InkPaper.secondaryText)
-                            .frame(maxWidth: .infinity, alignment: .leading)
                     }
                     .padding(.vertical, 4)
+
+                    Button {
+                        showGuideSheet = true
+                    } label: {
+                        HStack(spacing: 10) {
+                            Image(systemName: "book.closed")
+                                .font(.system(size: 16))
+                                .foregroundStyle(XiangseStyle.accent)
+                                .frame(width: 24)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("电纸书接入与使用说明")
+                                    .font(.subheadline.weight(.medium))
+                                    .foregroundStyle(InkPaper.primaryText)
+                                Text("KOReader 插件、OPDS 目录与后台说明")
+                                    .font(.caption)
+                                    .foregroundStyle(InkPaper.secondaryText)
+                            }
+                            Spacer(minLength: 8)
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(InkPaper.secondaryText.opacity(0.7))
+                        }
+                        .padding(.vertical, 2)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("lanReading.guideRow")
                 default:
                     HStack(spacing: 10) {
                         ProgressView().controlSize(.small)
@@ -220,7 +272,7 @@ struct LANReadingSheet: View {
                 VStack(alignment: .leading, spacing: 10) {
                     Label("未能开启共享", systemImage: "wifi.exclamationmark")
                         .font(.headline).foregroundStyle(destructiveText)
-                    Text("请检查上方「局域网服务」开关、地址与端口设置，或查看下方提示。")
+                    Text("请检查网络连接或下方「地址与端口」设置。")
                         .font(.subheadline).foregroundStyle(InkPaper.secondaryText)
                     Button("重新开启") { requestStartSharing() }
                         .buttonStyle(.borderedProminent)
@@ -230,7 +282,7 @@ struct LANReadingSheet: View {
                 VStack(alignment: .leading, spacing: 8) {
                     Label("共享已关闭", systemImage: "wifi.slash")
                         .font(.headline).foregroundStyle(InkPaper.secondaryText)
-                    Text("打开上方「局域网服务」开关即可按勾选的书架开始共享。")
+                    Text("打开上方开关即可在同一 Wi‑Fi 下的电脑或电纸书继续阅读。")
                         .font(.subheadline).foregroundStyle(InkPaper.secondaryText)
                 }
                 .padding(.vertical, 6)
@@ -243,7 +295,7 @@ struct LANReadingSheet: View {
             Image(systemName: "wifi").font(.system(size: 20)).foregroundStyle(.green)
             VStack(alignment: .leading, spacing: 2) {
                 Text("局域网服务已就绪").font(.headline)
-                Text("正在共享 \(service.selectedShelfIDs.count) 个书架 · \(service.sharedCount) 本").font(.footnote).foregroundStyle(InkPaper.secondaryText)
+                Text("已选 \(service.selectedShelfIDs.count) 个书架 · \(service.sharedCount) 本书可阅读").font(.footnote).foregroundStyle(InkPaper.secondaryText)
             }
             Spacer(minLength: 0)
         }
@@ -265,7 +317,7 @@ struct LANReadingSheet: View {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(shelf.name)
                                     .foregroundStyle(InkPaper.primaryText).lineLimit(1)
-                                Text(shelf.count > 0 ? "\(shelf.count) 本可在网页阅读" : "暂无可共享的书籍")
+                                Text(shelfSubtitle(shelf))
                                     .font(.footnote).foregroundStyle(InkPaper.secondaryText)
                             }
                             Spacer(minLength: 0)
@@ -283,11 +335,17 @@ struct LANReadingSheet: View {
                     .font(.footnote).foregroundStyle(InkPaper.secondaryText)
             }
         } header: {
-            Text("共享内容").foregroundStyle(InkPaper.secondaryText)
+            Text("共享书架").foregroundStyle(InkPaper.secondaryText)
         } footer: {
-            Text("勾选要共享的书架，只共享其中支持网页阅读的本地 TXT、文字重排 EPUB、本地漫画与在线文字/漫画书；固定版式 EPUB、PDF、听书与视频暂不开放。书架跟随手机端分组设置；首次打开默认全选，修改后会记住你的选择。运行中修改时，请让其他设备刷新页面。")
+            Text("修改书架范围后，请在其他设备刷新页面或目录。")
                 .foregroundStyle(InkPaper.secondaryText)
         }
+    }
+
+    private func shelfSubtitle(_ shelf: LANShareShelf) -> String {
+        if shelf.count == 0, shelf.opdsCount == 0 { return "暂无可共享的书籍" }
+        if shelf.count == shelf.opdsCount { return "\(shelf.count) 本可共享" }
+        return "阅读 \(shelf.count) 本 · OPDS \(shelf.opdsCount) 本"
     }
 
     private func toggleShelf(_ shelf: LANShareShelf) {
@@ -304,7 +362,7 @@ struct LANReadingSheet: View {
             if service.visits.isEmpty {
                 HStack(spacing: 10) {
                     Image(systemName: "laptopcomputer.and.iphone").foregroundStyle(InkPaper.secondaryText)
-                    Text("还没有设备访问，打开上方地址即可直接进入书架")
+                    Text("等待设备连接，打开上方地址即可进入书架")
                         .font(.subheadline).foregroundStyle(InkPaper.secondaryText)
                 }
                 .padding(.vertical, 2)
@@ -323,59 +381,193 @@ struct LANReadingSheet: View {
             }
         } header: {
             Text("访问记录").foregroundStyle(InkPaper.secondaryText)
-        } footer: {
-            Text("同一 Wi‑Fi 下任何能打开上方地址的设备都可以直接访问书架并保存进度，无需手机确认。局域网内请仅在自己信任的网络使用；共享会保持到你手动关闭或退出 App。")
-                .foregroundStyle(InkPaper.secondaryText)
         }
+    }
+
+    private var networkSummaryLabel: String {
+        if let customHost = service.customHost, let customPort = service.customPort {
+            return "\(customHost):\(customPort)"
+        }
+        if let customHost = service.customHost {
+            return "\(customHost):\(service.preferredPort)"
+        }
+        if let customPort = service.customPort {
+            return "自定义端口 \(customPort)"
+        }
+        return "自动 · \(service.preferredPort)"
     }
 
     private var connectionSettingsSection: some View {
         Section {
-            connectionField("局域网地址", placeholder: "自动选择", text: $hostInput,
-                keyboard: .numbersAndPunctuation, identifier: "lanReading.hostField")
-            connectionField("端口", placeholder: String(LANReadingService.defaultPort), text: $portInput,
-                keyboard: .numberPad, identifier: "lanReading.portField")
-            if !service.addresses.isEmpty {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("本机当前可用地址").font(.footnote).foregroundStyle(InkPaper.secondaryText)
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 8) {
-                            ForEach(service.addresses, id: \.self) { address in
-                                Button {
-                                    hostInput = address
-                                } label: {
-                                    Text(address)
-                                        .font(.system(.footnote, design: .monospaced).weight(.medium))
-                                        .padding(.horizontal, 10)
-                                        .padding(.vertical, 6)
-                                        .background(Capsule().fill(hostInput == address ? XiangseStyle.accent.opacity(0.14) : InkPaper.fieldFill))
-                                        .overlay(Capsule().strokeBorder(hostInput == address ? XiangseStyle.accent : Color.clear, lineWidth: 1))
-                                        .foregroundStyle(hostInput == address ? XiangseStyle.accent : InkPaper.primaryText)
+            DisclosureGroup(isExpanded: $expandsNetworkSettings) {
+                connectionField("局域网地址", placeholder: "自动选择", text: $hostInput,
+                    keyboard: .numbersAndPunctuation, identifier: "lanReading.hostField")
+                connectionField("端口", placeholder: String(LANReadingService.defaultPort), text: $portInput,
+                    keyboard: .numberPad, identifier: "lanReading.portField")
+                if !service.addresses.isEmpty {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("本机可用地址").font(.footnote).foregroundStyle(InkPaper.secondaryText)
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 8) {
+                                ForEach(service.addresses, id: \.self) { address in
+                                    Button {
+                                        hostInput = address
+                                    } label: {
+                                        Text(address)
+                                            .font(.system(.footnote, design: .monospaced).weight(.medium))
+                                            .padding(.horizontal, 10)
+                                            .padding(.vertical, 6)
+                                            .background(Capsule().fill(hostInput == address ? XiangseStyle.accent.opacity(0.14) : InkPaper.fieldFill))
+                                            .overlay(Capsule().strokeBorder(hostInput == address ? XiangseStyle.accent : Color.clear, lineWidth: 1))
+                                            .foregroundStyle(hostInput == address ? XiangseStyle.accent : InkPaper.primaryText)
+                                    }
+                                    .buttonStyle(.plain)
                                 }
-                                .buttonStyle(.plain)
                             }
+                            .padding(.vertical, 3)
+                            .padding(.horizontal, 1)
                         }
-                        .padding(.vertical, 3)
-                        .padding(.horizontal, 1)
+                    }
+                }
+                HStack(spacing: 12) {
+                    Button("应用并重启") { applyConnection() }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(service.loading)
+                        .accessibilityIdentifier("lanReading.applyConnection")
+                    Button("恢复自动") { resetConnectionToAuto() }
+                        .buttonStyle(.bordered)
+                        .disabled(service.loading || (service.customHost == nil && service.customPort == nil))
+                }
+                .padding(.vertical, 2)
+                Text("留空表示自动，端口范围 1024–65535。")
+                    .font(.caption)
+                    .foregroundStyle(InkPaper.secondaryText)
+            } label: {
+                HStack(spacing: 10) {
+                    Text("地址与端口")
+                        .foregroundStyle(InkPaper.primaryText)
+                    Spacer(minLength: 8)
+                    Text(networkSummaryLabel)
+                        .font(.footnote)
+                        .foregroundStyle(InkPaper.secondaryText)
+                        .lineLimit(1)
+                }
+            }
+        }
+    }
+
+    private var guideSheet: some View {
+        CompatibleNavigationRoot {
+            List {
+                if service.isSharing, case .running(_, let url) = service.serverState {
+                    Section {
+                        let pluginAddress = service.koreaderPluginURL
+                            ?? LANReadingService.koreaderPluginURL(for: url)
+                            ?? (url + LANHTTP.koreaderPluginPath)
+                        secondaryAddressButton(
+                            title: "KOReader 流式同步插件（推荐）",
+                            address: pluginAddress,
+                            icon: "arrow.triangle.2.circlepath.circle",
+                            copied: pluginCopied,
+                            accessibilityLabel: "KOReader 流式同步插件下载地址 \(pluginAddress)，轻点复制",
+                            identifier: "lanReading.koreaderPluginAddress"
+                        ) {
+                            copyToPasteboard(pluginAddress, announcement: "已复制 KOReader 流式同步插件下载地址", copied: $pluginCopied, token: $pluginCopiedToken)
+                        }
+                        let opdsAddress = service.opdsURL ?? LANReadingService.opdsURL(for: url) ?? (url + "/opds")
+                        secondaryAddressButton(
+                            title: "OPDS 离线目录（免插件只读下载）",
+                            address: opdsAddress,
+                            icon: "books.vertical",
+                            copied: opdsCopied,
+                            accessibilityLabel: "OPDS 目录地址 \(opdsAddress)，轻点复制",
+                            identifier: "lanReading.opdsAddress"
+                        ) {
+                            copyToPasteboard(opdsAddress, announcement: "已复制 OPDS 目录地址", copied: $opdsCopied, token: $opdsCopiedToken)
+                        }
+                    } header: {
+                        Text("电纸书扩展地址").foregroundStyle(InkPaper.secondaryText)
+                    } footer: {
+                        Text("KOReader 装好插件后，只需在插件内填入局域网主地址即可使用，后续可在插件菜单内免线一键更新。")
+                            .foregroundStyle(InkPaper.secondaryText)
+                    }
+                    .inkListRowSurface()
+                }
+
+                Section {
+                    guideRow(
+                        icon: "globe",
+                        title: "电脑 / 平板网页阅读",
+                        detail: "同一 Wi‑Fi 下，浏览器扫码或输入主地址即可直接看书并双向同步进度（支持文字与漫画）。"
+                    )
+                    guideRow(
+                        icon: "book.closed",
+                        title: "KOReader 流式同步插件（Kindle / Kobo / 安卓墨水屏）",
+                        detail: "首次下载 hjmy.koplugin.zip，解压至 koreader/plugins/（确保路径为 plugins/hjmy.koplugin/main.lua，勿多套一层文件夹）并重启 KOReader；在「工具（扳手）→ 红笺墨语」填入主地址即可免全本下载即开即读、滑动窗口预缓存、在线书换源与双向同步进度。"
+                    )
+                    guideRow(
+                        icon: "books.vertical",
+                        title: "OPDS 免插件离线下载",
+                        detail: "在支持 OPDS 的阅读器中填入 OPDS 地址，可直接离线下载本地 EPUB/TXT/PDF 原件及在线书已缓存章节（打包为 EPUB，只读不同步进度）。"
+                    )
+                } header: {
+                    Text("接入方式").foregroundStyle(InkPaper.secondaryText)
+                }
+                .inkListRowSurface()
+
+                Section {
+                    guideRow(
+                        icon: "clock.arrow.circlepath",
+                        title: "后台保活与亮屏",
+                        detail: "退出「局域网阅读」页回到红笺其他页面会继续服务；切到后台或锁屏后，受 iOS 限制仅能短暂保活约 30 秒，挂起期间无法拉新章。建议在 KOReader 预先缓存多章后安心锁屏，或保持红笺在前台。"
+                    )
+                    guideRow(
+                        icon: "doc.text",
+                        title: "支持范围",
+                        detail: "支持本地 TXT、文字重排 EPUB 与在线文字书（网页另支持漫画）；听书与视频暂不开放。书架跟随手机端分组设置，彻底退出 App 时自动停服。"
+                    )
+                    guideRow(
+                        icon: "lock.shield",
+                        title: "局域网安全提示",
+                        detail: "普通 HTTP 未加密，同一 Wi‑Fi 下任意设备访问地址即可读写共享书架与进度，请仅在可信私人 Wi‑Fi 中开启。"
+                    )
+                } header: {
+                    Text("使用须知").foregroundStyle(InkPaper.secondaryText)
+                }
+                .inkListRowSurface()
+            }
+            .listStyle(.insetGrouped)
+            .appSettingsSurface()
+            .navigationTitle("使用说明与电纸书接入")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") {
+                        showGuideSheet = false
                     }
                 }
             }
-            HStack(spacing: 12) {
-                Button("应用并重启") { applyConnection() }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(service.loading)
-                    .accessibilityIdentifier("lanReading.applyConnection")
-                Button("恢复自动") { resetConnectionToAuto() }
-                .buttonStyle(.bordered)
-                .disabled(service.loading || (service.customHost == nil && service.customPort == nil))
-            }
-            .padding(.vertical, 2)
-        } header: {
-            Text("地址与端口").foregroundStyle(InkPaper.secondaryText)
-        } footer: {
-            Text("地址需为本机当前局域网接口，端口范围为 1024–65535，留空表示自动。手动指定的地址或端口不可用时会提示原因，不会悄悄换端口；自动模式下默认使用 \(LANReadingService.defaultPort)，被占用时会改用可用端口并在上方说明。")
-                .foregroundStyle(InkPaper.secondaryText)
         }
+    }
+
+    private func guideRow(icon: String, title: String, detail: String) -> some View {
+        HStack(alignment: .top, spacing: 12) {
+            Image(systemName: icon)
+                .font(.system(size: 16, weight: .medium))
+                .foregroundStyle(XiangseStyle.accent)
+                .frame(width: 24, height: 24)
+                .padding(.top, 1)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(InkPaper.primaryText)
+                Text(detail)
+                    .font(.footnote)
+                    .foregroundStyle(InkPaper.secondaryText)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(.vertical, 3)
     }
 
     private func connectionField(_ label: String, placeholder: String, text: Binding<String>,
@@ -428,15 +620,60 @@ struct LANReadingSheet: View {
         portInput = String(service.preferredPort)
     }
 
-    private func copyAddress(_ url: String) {
+    private func secondaryAddressButton(
+        title: String,
+        address: String,
+        icon: String,
+        copied: Bool,
+        accessibilityLabel: String,
+        identifier: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            HStack(spacing: 10) {
+                Image(systemName: copied ? "checkmark.circle.fill" : icon)
+                    .font(.system(size: 16, weight: .medium))
+                    .foregroundStyle(copied ? .green : XiangseStyle.accent)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(InkPaper.primaryText)
+                    Text(address)
+                        .font(.system(.caption, design: .monospaced))
+                        .foregroundStyle(XiangseStyle.accent)
+                        .multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 8)
+                Text(copied ? "已复制" : "复制")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(copied ? .green : InkPaper.secondaryText)
+            }
+            .padding(.vertical, 4)
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(accessibilityLabel)
+        .accessibilityIdentifier(identifier)
+    }
+
+    private func copyToPasteboard(
+        _ value: String,
+        announcement: String,
+        copied: Binding<Bool>,
+        token: Binding<UUID>
+    ) {
         #if canImport(UIKit)
-        UIPasteboard.general.string = url
-        UIAccessibility.post(notification: .announcement, argument: "已复制局域网地址")
+        UIPasteboard.general.string = value
+        UIAccessibility.post(notification: .announcement, argument: announcement)
         #endif
-        copied = true
+        let currentToken = UUID()
+        token.wrappedValue = currentToken
+        copied.wrappedValue = true
         Task { @MainActor in
             try? await Task.sleep(nanoseconds: 1_800_000_000)
-            copied = false
+            if token.wrappedValue == currentToken { copied.wrappedValue = false }
         }
     }
 
